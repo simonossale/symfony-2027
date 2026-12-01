@@ -1,0 +1,11 @@
+-- Dans PowerShell : psql -h localhost -U postgres
+-- Saisir le mot de passe administrateur. Exécuter une seule fois si absents.
+CREATE ROLE horizon_app LOGIN;
+\password horizon_app
+CREATE DATABASE horizon_emploi_backend
+    OWNER horizon_app;
+\q
+-- Ensuite dans PowerShell :
+-- psql -h localhost -U horizon_app -d horizon_emploi_backend
+-- Dans psql : SELECT current_database(), current_user;
+-- Quitter avec \q.
