@@ -1,0 +1,96 @@
+﻿V4;libelle_V4;acteurs_V4;V5;objectif_V5;nature
+UC01.01;Consulter l’accueil;all;UC01;Consulter les offres;Action ou variante rattachée
+UC01.02;Rechercher / lister les offres;all;UC01;Consulter les offres;Action ou variante rattachée
+UC01.03;Filtrer et paginer;;UC01;Consulter les offres;Étape interne / variante
+UC01.04;Consulter le détail d’une offre;all;UC01;Consulter les offres;Action ou variante rattachée
+UC01.05;Ouvrir une offre externe;all;UC01;Consulter les offres;Action ou variante rattachée
+UC01.06;Créer un compte candidat;Visiteur;UC02;Créer un compte candidat;Action ou variante rattachée
+UC01.07;Se connecter;Visiteur;UC03;Se connecter;Action ou variante rattachée
+UC01.08;Réinitialiser le mot de passe;Visiteur;UC04;Récupérer son accès;Action ou variante rattachée
+UC02.01;Gérer son profil;Candidat;UC06;Gérer son profil;Action ou variante rattachée
+UC02.02;Gérer expériences et formations;Candidat;UC06;Gérer son profil;Action ou variante rattachée
+UC02.03;Gérer compétences;Candidat;UC06;Gérer son profil;Action ou variante rattachée
+UC02.04;Importer / remplacer / archiver CV;Candidat;UC07;Gérer ses CV;Action ou variante rattachée
+UC02.05;Télécharger son CV;Candidat;UC07;Gérer ses CV;Action ou variante rattachée
+UC02.06;Ajouter / retirer favoris;Candidat;UC08;Gérer ses favoris;Action ou variante rattachée
+UC02.07;Consulter ses notifications;Candidat;UC09;Consulter ses notifications;Action ou variante rattachée
+UC02.08;Marquer une notification lue;Candidat;UC09;Consulter ses notifications;Action ou variante rattachée
+UC02.09;Se déconnecter;Candidat;UC05;Se déconnecter;Action ou variante rattachée
+UC03.01;Déposer une candidature;Candidat;UC10;Déposer une candidature;Action ou variante rattachée
+UC03.02;Vérifier offre, CV et doublon;;UC10;Déposer une candidature;Étape interne / variante
+UC03.03;Contrôler le quota mensuel;;UC10;Déposer une candidature;Étape interne / variante
+UC03.04;Consommer un droit gratuit;;UC10;Déposer une candidature;Étape interne / variante
+UC03.05;Débiter des crédits universels;;UC10;Déposer une candidature;Étape interne / variante
+UC03.06;Consulter historique et statut;Candidat;UC11;Suivre ses candidatures;Action ou variante rattachée
+UC03.07;Retirer une candidature;Candidat;UC12;Retirer une candidature;Action ou variante rattachée
+UC03.08;Consulter ses entretiens;Candidat;UC13;Consulter ses entretiens;Action ou variante rattachée
+UC03.09;Consulter quota et solde;Candidat;UC25;Consulter son quota et ses droits;Action ou variante rattachée
+UC04.01;Acheter des crédits universels;Candidat;UC24;Acheter des crédits universels;Action ou variante rattachée
+UC04.02;Choisir un pack / abonnement;;UC24;Acheter des crédits universels;Étape interne / variante
+UC04.03;Créer une commande personnelle;;UC24;Acheter des crédits universels;Étape interne / variante
+UC04.04;Ouvrir le paiement hébergé;Prestataire de paiement;UC24;Acheter des crédits universels;Action ou variante rattachée
+UC04.05;Consulter paiements et droits;Candidat;UC25;Consulter son quota et ses droits;Action ou variante rattachée
+UC04.06;Gérer son abonnement;Candidat;UC26;Gérer son abonnement;Action ou variante rattachée
+UC05.01;Demander un service IA;Candidat;UC32;Demander un service IA;Action ou variante rattachée
+UC05.02;Vérifier droit et réserver crédits;;UC32;Demander un service IA;Étape interne / variante
+UC05.03;Exécuter le traitement IA;Fournisseur IA;UC32;Demander un service IA;Action ou variante rattachée
+UC05.04;Analyser / améliorer son CV;Candidat;UC32;Demander un service IA;Action ou variante rattachée
+UC05.05;Préparer un entretien;Candidat;UC32;Demander un service IA;Action ou variante rattachée
+UC05.06;Générer une lettre / assistant IA;Candidat;UC32;Demander un service IA;Action ou variante rattachée
+UC05.07;Comparer CV et offre / rechercher;Candidat;UC32;Demander un service IA;Action ou variante rattachée
+UC05.08;Consulter les résultats IA;Candidat;UC33;Consulter ses résultats IA;Action ou variante rattachée
+UC05.09;Restituer la réservation;;UC32;Demander un service IA;Étape interne / variante
+UC06.01;Gérer les entreprises;Recruteur;UC14;Gérer les entreprises;Action ou variante rattachée
+UC06.02;Créer / modifier une offre;Recruteur;UC15;Gérer les offres;Action ou variante rattachée
+UC06.03;Publier / dépublier une offre;Recruteur;UC15;Gérer les offres;Action ou variante rattachée
+UC06.04;Clôturer / rouvrir / archiver;Recruteur;UC15;Gérer les offres;Action ou variante rattachée
+UC06.05;Consulter ses offres et statistiques;Recruteur;UC15;Gérer les offres;Action ou variante rattachée
+UC06.06;Importer / exporter des données;Recruteur;UC16;Importer / exporter des données;Action ou variante rattachée
+UC06.07;Préparer une commande entreprise;Recruteur;UC27;Gérer les prestations entreprises;Action ou variante rattachée
+UC06.08;Transmettre le lien de paiement;Recruteur;UC27;Gérer les prestations entreprises;Action ou variante rattachée
+UC06.09;Consulter les prestations payées;Recruteur;UC27;Gérer les prestations entreprises;Action ou variante rattachée
+UC07.01;Consulter / filtrer les candidatures;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.02;Consulter les CV autorisés;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.03;Examiner / présélectionner;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.04;Accepter / refuser humainement;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.05;Ajouter des notes internes;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.06;Consulter l’historique;Recruteur;UC17;Traiter les candidatures;Action ou variante rattachée
+UC07.07;Planifier / reporter / annuler entretien;Recruteur;UC18;Gérer les entretiens;Action ou variante rattachée
+UC07.08;Marquer entretien terminé;Recruteur;UC18;Gérer les entretiens;Action ou variante rattachée
+UC07.09;Notifier le candidat;Recruteur;UC19;Notifier un candidat;Action ou variante rattachée
+UC08.01;Demander une assistance IA;Recruteur|Administrateur;UC34;Demander une assistance IA interne;Action ou variante rattachée
+UC08.02;Contrôler habilitation et budget;;UC34;Demander une assistance IA interne;Étape interne / variante
+UC08.03;Exécuter traitement IA;Fournisseur IA;UC34;Demander une assistance IA interne;Action ou variante rattachée
+UC08.04;Rédiger une offre / un e-mail;Recruteur;UC34;Demander une assistance IA interne;Action ou variante rattachée
+UC08.05;Synthétiser CV / préparer entretien;Recruteur;UC34;Demander une assistance IA interne;Action ou variante rattachée
+UC08.06;Produire rapport / statistiques;Administrateur;UC34;Demander une assistance IA interne;Action ou variante rattachée
+UC08.07;Relire et valider résultat IA;Recruteur|Administrateur;UC35;Relire et valider un résultat IA;Action ou variante rattachée
+UC08.08;Superviser consommation et coûts;Administrateur;UC36;Superviser et configurer les services IA;Action ou variante rattachée
+UC09.01;Gérer comptes et rôles;Administrateur;UC20;Gérer les comptes et rôles;Action ou variante rattachée
+UC09.02;Gérer recruteurs et référentiels;Administrateur;UC20;Gérer les comptes et rôles;Action ou variante rattachée
+UC09.03;Superviser entreprises et offres;Administrateur;UC21;Superviser les recrutements;Action ou variante rattachée
+UC09.04;Superviser candidatures et entretiens;Administrateur;UC21;Superviser les recrutements;Action ou variante rattachée
+UC09.05;Consulter journaux et statistiques;Administrateur;UC22;Consulter les journaux et statistiques;Action ou variante rattachée
+UC10.01;Administrer tarifs et plans;Administrateur;UC28;Administrer les offres et tarifs;Action ou variante rattachée
+UC10.02;Superviser commandes et paiements;Administrateur;UC29;Superviser les opérations commerciales;Action ou variante rattachée
+UC10.03;Gérer remboursements / rapprochement;Administrateur;UC30;Gérer les remboursements et le rapprochement;Action ou variante rattachée
+UC10.04;Superviser abonnements et droits;Administrateur;UC29;Superviser les opérations commerciales;Action ou variante rattachée
+UC10.05;Configurer les sources externes;Administrateur;UC37;Configurer les sources externes;Action ou variante rattachée
+UC10.06;Superviser IA et coûts;Administrateur;UC36;Superviser et configurer les services IA;Action ou variante rattachée
+UC10.07;Configurer politique de tarification;Administrateur;UC23;Configurer les paramètres métier;Action ou variante rattachée
+UC10.08;Configurer les modèles et limites IA;Administrateur;UC36;Superviser et configurer les services IA;Action ou variante rattachée
+UC11.01;Préparer une commande entreprise;Recruteur;UC27;Gérer les prestations entreprises;Action ou variante rattachée
+UC11.02;Transmettre le lien de paiement;Recruteur;UC27;Gérer les prestations entreprises;Action ou variante rattachée
+UC11.03;Recevoir un webhook signé;Prestataire de paiement;UC31;Traiter les événements de paiement;Action ou variante rattachée
+UC11.04;Vérifier événement et transaction;;UC31;Traiter les événements de paiement;Étape interne / variante
+UC11.05;Activer les droits;;UC31;Traiter les événements de paiement;Étape interne / variante
+UC11.06;Traiter un renouvellement;Prestataire de paiement;UC31;Traiter les événements de paiement;Action ou variante rattachée
+UC11.07;Demander un remboursement;Administrateur;UC30;Gérer les remboursements et le rapprochement;Action ou variante rattachée
+UC11.08;Traiter confirmation remboursement;Prestataire de paiement;UC31;Traiter les événements de paiement;Action ou variante rattachée
+UC11.09;Réconcilier paiements;Administrateur;UC30;Gérer les remboursements et le rapprochement;Action ou variante rattachée
+UC12.01;Synchroniser offres externes;Agrégateur externe|Administrateur;UC38;Synchroniser les offres externes;Action ou variante rattachée
+UC12.02;Normaliser et actualiser les données;;UC38;Synchroniser les offres externes;Étape interne / variante
+UC12.03;Configurer une source;Administrateur;UC37;Configurer les sources externes;Action ou variante rattachée
+UC13.01;Clôturer offres expirées;Planificateur;UC39;Exécuter les tâches planifiées;Action ou variante rattachée
+UC13.02;Déclencher rappels d’entretien;Planificateur;UC39;Exécuter les tâches planifiées;Action ou variante rattachée
+UC13.03;Envoyer e-mail / notification;Messagerie;UC40;Distribuer les notifications;Action ou variante rattachée
