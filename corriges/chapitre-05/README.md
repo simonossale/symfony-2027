@@ -1,5 +1,5 @@
-# Corrigés — chapitre-05
+# Corrigés du chapitre 5
 
-[Réponses expliquées et solutions détaillées (PDF)](Solutions.pdf).
+Résolvez les exercices du livre avant de consulter les [réponses expliquées et solutions détaillées](Solutions.md).
 
-Résoudre les exercices du livre avant de consulter les solutions.
+Les diagrammes complets sont disponibles dans le [dossier UML](../../documentation/uml/).

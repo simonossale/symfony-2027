@@ -9,7 +9,7 @@ Ressources pédagogiques d'Horizon Emploi. Ce dépôt accompagne le livre : il c
 
 1. Sélectionner le tag Git `chapitre-01` à `chapitre-05` selon le chapitre étudié.
 2. Suivre le README du chapitre dans `documentation/chapitres/`.
-3. Résoudre les exercices dans le livre avant d’ouvrir `corriges/chapitre-NN/`.
+3. Résoudre les exercices dans le livre avant d’ouvrir `corriges/chapitre-NN/` sur la branche `main` pour les corrigés les plus récents. Les tags conservent les états du code par chapitre.
 
 Les tags 01 à 05 correspondent aux ressources effectivement disponibles à la fin de chaque chapitre, pas à un clone complet d'une application Symfony. Le squelette est créé localement au chapitre 3 ; le chapitre 4 ajoute des contrôleurs au squelette.
 
@@ -19,7 +19,7 @@ Les tags 01 à 05 correspondent aux ressources effectivement disponibles à la f
 - `exemples/` : scripts indépendants.
 - `corriges/` : réponses, solutions et fichiers associés.
 - `documentation/chapitres/` : guide de chaque étape.
-- `documentation/uml/` : modèle UML V5 (à partir du chapitre 5).
+- `documentation/uml/` : diagrammes UML et dictionnaire de données d’Horizon Emploi (à partir du chapitre 5).
 - `ressources/` : scripts et fichiers de démonstration.
 
 ## Versions et sécurité
