@@ -1,0 +1,16 @@
+/vendor/
+**/vendor/
+**/node_modules/
+**/var/cache/
+**/var/log/
+**/.env.local
+**/.env.local.php
+**/.env.*.local
+**/auth.json
+**/*.pem
+**/*.key
+**/config/secrets/*/*.decrypt.private.php
+**/uploads/
+**/.next/
+**/dist/
+**/.DS_Store
