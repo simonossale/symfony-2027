@@ -1,0 +1,15 @@
+{% extends 'base.html.twig' %}
+{% block title %}Ajouter une compétence{% endblock %}
+{% block body %}
+    <h1>Ajouter une compétence</h1>
+    {{ form_start(form) }}
+    {{ form_row(form.name) }}
+    <button>Enregistrer</button>
+    {{ form_end(form) }}
+    <h2>Compétences enregistrées</h2>
+    <ul>
+        {% for skill in skills %}
+            <li>{{ skill.name }}</li>
+        {% endfor %}
+    </ul>
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends 'base.html.twig' %}
+{% block body %}
+    <h1>Rechercher une entreprise</h1>
+    <form method="get">
+        <label for="q">Nom</label>
+        <input id="q" name="q" value="{{ term }}">
+        <button>Rechercher</button>
+    </form>
+    <ul>
+        {% for company in companies %}
+            <li>{{ company.name }}</li>
+        {% else %}
+            <li>Aucun résultat.</li>
+        {% endfor %}
+    </ul>
+{% endblock %}

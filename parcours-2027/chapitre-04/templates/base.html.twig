@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>{% block title %}Horizon Emploi{% endblock %}</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 2rem; }
+        header { border-bottom: 1px solid #ccc; padding: 1rem 0; }
+        main { max-width: 800px; }
+        label { display: block; margin-top: 1rem; }
+        input { padding: .6rem; margin: .5rem 0; }
+        button { padding: .6rem 1rem; background: #303030; color: white; }
+    </style>
+</head>
+<body>
+    <header><strong>HORIZON EMPLOI · APPRENTISSAGE</strong></header>
+    <main>{% block body %}{% endblock %}</main>
+</body>
+</html>
