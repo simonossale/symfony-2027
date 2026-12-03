@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 
@@ -30,7 +31,7 @@ class Category
         string $slug,
         bool $isActive,
     ) {
-        $this->name = $name;
+        $this->rename($name);
         $this->slug = $slug;
         $this->isActive = $isActive;
     }
@@ -53,5 +54,24 @@ class Category
     public function getIsActive(): bool
     {
         return $this->isActive;
+    }
+
+    public function rename(string $name): void
+    {
+        $name = trim($name);
+        if ($name === '' || mb_strlen($name) > 120) {
+            throw new DomainViolation('Invalid category name.');
+        }
+        $this->name = $name;
+    }
+
+    public function activate(): void
+    {
+        $this->isActive = true;
+    }
+
+    public function deactivate(): void
+    {
+        $this->isActive = false;
     }
 }

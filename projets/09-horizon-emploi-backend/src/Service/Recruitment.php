@@ -4,14 +4,24 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\Application;
+use App\Entity\ApplicationActivity;
+use App\Entity\CandidateProfile;
+use App\Entity\Interview;
+use App\Entity\JobOffer;
+use App\Entity\Resume;
+use App\Entity\User;
+use App\Enum\ActivityType;
+use App\Enum\ActivityVisibility;
 use App\Enum\ApplicationStatus;
+use App\Enum\InterviewStatus;
 use App\Enum\Role;
 use App\Enum\ServiceCode;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
-use Symfony\Component\Workflow\WorkflowInterface;
 
 final readonly class Recruitment
 {
@@ -22,56 +32,57 @@ final readonly class Recruitment
         private CreditLedger $ledger,
         private PlatformPolicy $policy,
         private Notifications $notifications,
-        #[Autowire(service: 'state_machine.application')] private WorkflowInterface $workflow,
+        private OrmTransaction $transaction,
     ) {
     }
 
     public function submit(int $actor, int $offer, int $resume, ?string $letter = null): int
     {
-        return $this->db->transactional(function () use ($actor, $offer, $resume, $letter): int {
+        return $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $offer, $resume, $letter): int {
             $candidate = $this->access->candidate($actor, lock: true);
             $key = hash('sha256', 'application:'.$candidate.':'.$offer);
-            $existing = $this->db->fetchAssociative('SELECT id, resume_id, cover_letter FROM application WHERE submission_key=?', [$key]);
-            if ($existing !== false) {
-                if ((int) $existing['resume_id'] !== $resume || $existing['cover_letter'] !== $letter) {
+            $existing = $em->getRepository(Application::class)->findOneBy(['submissionKey' => $key]);
+            if ($existing !== null) {
+                if ($existing->getResume()->getId() !== $resume || $existing->getCoverLetter() !== $letter) {
                     throw new DomainViolation('A different application already exists for this offer.');
                 }
 
-                return (int) $existing['id'];
+                return $existing->getId();
             }
+
             $now = $this->clock->now();
-            $time = DateSql::timestamp($now);
-            $job = $this->db->fetchOne(<<<'SQL'
-                SELECT j.id FROM job_offer j JOIN company c ON c.id=j.company_id AND c.is_active
-                JOIN category category ON category.id=j.category_id AND category.is_active
-                JOIN app_user recruiter ON recruiter.id=j.responsible_recruiter_id AND recruiter.is_active
-                WHERE j.id=? AND j.external_source_id IS NULL AND j.status='PUBLISHED' AND j.deadline_at>?
-                FOR SHARE OF j, c, category, recruiter
-                SQL, [$offer, $time]);
-            if ($job === false || $this->db->fetchOne('SELECT id FROM resume WHERE id=? AND candidate_id=?
-                AND archived_at IS NULL FOR SHARE', [$resume, $candidate]) === false) {
+            $job = $em->find(JobOffer::class, $offer, LockMode::PESSIMISTIC_READ);
+            if ($job !== null && $job->getExternalSource() === null) {
+                $em->refresh($job->getCompany(), LockMode::PESSIMISTIC_READ);
+                $em->refresh($job->getCategory(), LockMode::PESSIMISTIC_READ);
+                $em->refresh($job->getResponsibleRecruiter(), LockMode::PESSIMISTIC_READ);
+            }
+            $document = $em->find(Resume::class, $resume, LockMode::PESSIMISTIC_READ);
+            if ($job?->acceptsApplications($now) !== true || $document === null
+                || $document->getCandidate()->getId() !== $candidate || $document->getArchivedAt() !== null) {
                 throw new DomainViolation('An open internal offer and a current resume of the candidate are required.');
             }
 
             $lots = [];
             $tariff = null;
             $cost = 0;
-            $free = $this->ledger->freeLot($candidate, $now);
+            $free = $this->ledger->freeLot($em, $candidate, $now);
             if ($free !== null) {
-                $lots = [$free => 1];
+                $lots = [[$free, 1]];
             } elseif ($this->policy->allows('application_fees', lock: true)) {
-                $price = $this->ledger->tariff(ServiceCode::APPLICATION_EXTRA, $now);
-                $tariff = (int) $price['id'];
-                $cost = (int) $price['credit_cost'];
-                $lots = $this->ledger->universalLots($candidate, $cost, $now);
+                $tariff = $this->ledger->tariff($em, ServiceCode::APPLICATION_EXTRA, $now);
+                $cost = $tariff->getCreditCost();
+                $lots = $this->ledger->universalLots($em, $candidate, $cost, $now);
             }
 
-            $id = (int) $this->db->fetchOne("INSERT INTO application
-                (candidate_id, job_offer_id, resume_id, cover_letter, status, submitted_at, updated_at, submission_key, tariff_id, charged_credits)
-                VALUES (?, ?, ?, ?, 'SUBMITTED', ?, ?, ?, ?, ?) RETURNING id",
-                [$candidate, $offer, $resume, $letter, $time, $time, $key, $tariff, $cost]);
-            $this->ledger->apply($lots, $key, $now, application: $id);
-            $this->recordStatus($id, $actor, null, ApplicationStatus::SUBMITTED->value, $time);
+            $record = new Application($em->getReference(CandidateProfile::class, $candidate), $job, $document,
+                ApplicationStatus::SUBMITTED, $now, $now, $key, $cost, $letter, $tariff);
+            $em->persist($record);
+            $this->ledger->apply($em, $lots, $key, $now, $record);
+            $em->persist(new ApplicationActivity($record, ActivityType::STATUS_CHANGE, ActivityVisibility::CANDIDATE, $now,
+                actor: $em->getReference(User::class, $actor), newStatus: ApplicationStatus::SUBMITTED));
+            $em->flush();
+            $id = $record->getId();
             $this->notifications->enqueue($actor, 'application:'.$id.':submitted', 'APPLICATION_STATUS',
                 'Candidature déposée', 'Votre candidature a été enregistrée.');
 
@@ -81,31 +92,44 @@ final readonly class Recruitment
 
     public function transition(int $actor, int $application, string $transition, ?string $internalReason = null): void
     {
-        $this->db->transactional(function () use ($actor, $application, $transition, $internalReason): void {
-            $row = $this->application($application, lock: true);
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $application, $transition, $internalReason): void {
+            $record = $this->lockedApplication($em, $application);
+            $before = $record->getStatus();
+            $now = $this->clock->now();
+            $candidate = $record->getCandidate();
             if ($transition === 'withdraw') {
-                $this->requireOwner($actor, $row);
+                $this->requireOwner($actor, $candidate->getId());
                 if ($internalReason !== null) {
                     throw new AccessDeniedException('Internal notes require the responsible recruiter.');
                 }
+                $record->withdraw($now);
             } else {
-                $this->access->recruiter($actor, $row);
+                $this->access->recruiter($actor, $record->getJobOffer()->getResponsibleRecruiter()?->getId());
+                $target = match ($transition) {
+                    'examine' => ApplicationStatus::IN_REVIEW,
+                    'shortlist' => ApplicationStatus::SHORTLISTED,
+                    'accept' => ApplicationStatus::ACCEPTED,
+                    'reject' => ApplicationStatus::REJECTED,
+                    default => throw new DomainViolation('Application transition is unavailable.'),
+                };
+                $record->transitionTo($target, $now);
             }
-            $status = new WorkflowStatus($row['status']);
-            if (!$this->workflow->can($status, $transition)) {
-                throw new DomainViolation('Application transition is unavailable.');
-            }
-            $this->workflow->apply($status, $transition);
-            $now = DateSql::timestamp($this->clock->now());
-            $this->db->update('application', ['status' => $status->status, 'updated_at' => $now], ['id' => $application]);
-            $this->recordStatus($application, $actor, $row['status'], $status->status, $now);
+
+            $status = $record->getStatus();
+            $author = $em->getReference(User::class, $actor);
+            $em->persist(new ApplicationActivity($record, ActivityType::STATUS_CHANGE, ActivityVisibility::CANDIDATE, $now,
+                $author, previousStatus: $before, newStatus: $status));
             if ($internalReason !== null && trim($internalReason) !== '') {
-                $this->insertNote($application, $actor, trim($internalReason), $now);
+                $em->persist(new ApplicationActivity($record, ActivityType::NOTE, ActivityVisibility::INTERNAL, $now,
+                    $author, trim($internalReason)));
             }
-            if (in_array($status->status, ['ACCEPTED', 'REJECTED', 'WITHDRAWN'], true)) {
-                $this->db->executeStatement("UPDATE interview SET status='CANCELLED' WHERE application_id=? AND status='SCHEDULED'", [$application]);
+            if (in_array($status, [ApplicationStatus::ACCEPTED, ApplicationStatus::REJECTED, ApplicationStatus::WITHDRAWN], true)) {
+                $interviews = $em->getRepository(Interview::class)->findBy(['application' => $record, 'status' => InterviewStatus::SCHEDULED]);
+                foreach ($interviews as $interview) {
+                    $interview->cancel();
+                }
             }
-            $this->notifications->enqueue((int) $row['candidate_user_id'], 'application:'.$application.':'.$status->status,
+            $this->notifications->enqueue($candidate->getUser()->getId(), 'application:'.$application.':'.$status->value,
                 'APPLICATION_STATUS', 'Candidature mise à jour', 'Le statut de votre candidature a changé.');
         });
     }
@@ -115,9 +139,11 @@ final readonly class Recruitment
         if (trim($note) === '') {
             throw new DomainViolation('An internal note cannot be empty.');
         }
-        $this->db->transactional(function () use ($actor, $application, $note): void {
-            $this->access->recruiter($actor, $this->application($application, lock: true));
-            $this->insertNote($application, $actor, trim($note), DateSql::timestamp($this->clock->now()));
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $application, $note): void {
+            $record = $this->lockedApplication($em, $application);
+            $this->access->recruiter($actor, $record->getJobOffer()->getResponsibleRecruiter()?->getId());
+            $em->persist(new ApplicationActivity($record, ActivityType::NOTE, ActivityVisibility::INTERNAL, $this->clock->now(),
+                $em->getReference(User::class, $actor), trim($note)));
         });
     }
 
@@ -125,12 +151,12 @@ final readonly class Recruitment
     {
         $row = $this->application($application);
         if ($this->access->role($actor) === Role::CANDIDATE) {
-            $this->requireOwner($actor, $row);
+            $this->requireOwner($actor, (int) $row['candidate_id']);
             $activities = $this->db->fetchAllAssociative("SELECT type, previous_status, new_status, created_at
                 FROM application_activity WHERE application_id=? AND visibility='CANDIDATE' AND type='STATUS_CHANGE'
                 ORDER BY created_at, id", [$application]);
         } else {
-            $this->access->recruiter($actor, $row);
+            $this->access->recruiter($actor, (int) $row['responsible_recruiter_id']);
             $activities = $this->db->fetchAllAssociative('SELECT type, message, previous_status, new_status, created_at
                 FROM application_activity WHERE application_id=? ORDER BY created_at, id', [$application]);
         }
@@ -142,7 +168,7 @@ final readonly class Recruitment
     {
         return $this->db->transactional(function () use ($recruiter, $application, $reference, $subject, $body): ?int {
             $row = $this->application($application, lock: true);
-            $this->access->recruiter($recruiter, $row);
+            $this->access->recruiter($recruiter, (int) $row['responsible_recruiter_id']);
             if (trim($subject) === '' || mb_strlen($subject) > 200 || trim($body) === '' || trim($reference) === '') {
                 throw new DomainViolation('Notification reference, subject and body are required.');
             }
@@ -178,26 +204,16 @@ final readonly class Recruitment
             ?: throw new DomainViolation('Unknown application.');
     }
 
-    private function requireOwner(int $actor, array $application): void
+    private function requireOwner(int $actor, int $candidate): void
     {
-        if ($this->access->candidate($actor) !== (int) $application['candidate_id']) {
+        if ($this->access->candidate($actor) !== $candidate) {
             throw new AccessDeniedException('Application belongs to another candidate.');
         }
     }
 
-    private function recordStatus(int $application, int $actor, ?string $before, string $after, string $at): void
+    private function lockedApplication(EntityManagerInterface $em, int $id): Application
     {
-        $this->db->insert('application_activity', [
-            'application_id' => $application, 'actor_id' => $actor, 'type' => 'STATUS_CHANGE', 'visibility' => 'CANDIDATE',
-            'previous_status' => $before, 'new_status' => $after, 'created_at' => $at,
-        ]);
-    }
-
-    private function insertNote(int $application, int $actor, string $note, string $at): void
-    {
-        $this->db->insert('application_activity', [
-            'application_id' => $application, 'actor_id' => $actor, 'type' => 'NOTE', 'visibility' => 'INTERNAL',
-            'message' => $note, 'created_at' => $at,
-        ]);
+        return $em->find(Application::class, $id, LockMode::PESSIMISTIC_WRITE)
+            ?? throw new DomainViolation('Unknown application.');
     }
 }

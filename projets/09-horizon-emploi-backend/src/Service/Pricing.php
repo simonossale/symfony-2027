@@ -4,17 +4,26 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\Plan;
+use App\Entity\ServiceTariff;
+use App\Entity\User;
 use App\Enum\PlanKind;
 use App\Enum\Role;
 use App\Enum\ServiceCode;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\Intl\Currencies;
 
 final readonly class Pricing
 {
-    public function __construct(private Connection $db, private Access $access, private ClockInterface $clock)
-    {
+    public function __construct(
+        private Connection $db,
+        private Access $access,
+        private ClockInterface $clock,
+        private OrmTransaction $transaction,
+    ) {
     }
 
     public function createPlan(int $actor, string $code, string $name, PlanKind $kind, int $price, string $currency, int $quota, ?int $days = null, ?string $interval = null): int
@@ -25,14 +34,18 @@ final readonly class Pricing
             throw new DomainViolation('Invalid plan terms.');
         }
 
-        return (int) $this->db->fetchOne('INSERT INTO plan (code, name, kind, price_minor, currency, quota, duration_days, interval_unit, is_active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, true) RETURNING id', [$code, $name, $kind->value, $price, $currency, $quota, $days, $interval]);
+        $plan = new Plan($code, $name, $kind, $price, $currency, $quota, true, $days, $interval);
+        $this->transaction->run(static fn (EntityManagerInterface $em) => $em->persist($plan));
+
+        return $plan->getId();
     }
 
     public function deactivatePlan(int $actor, int $plan): void
     {
         $this->access->requireRole($actor, Role::ADMIN);
-        $this->db->executeStatement('UPDATE plan SET is_active=false WHERE id=?', [$plan]);
+        $this->transaction->run(static function (EntityManagerInterface $em) use ($plan): void {
+            $em->find(Plan::class, $plan, LockMode::PESSIMISTIC_WRITE)?->deactivate();
+        });
     }
 
     public function versionTariff(int $actor, ServiceCode $code, int $cost, \DateTimeImmutable $from): int
@@ -43,23 +56,27 @@ final readonly class Pricing
             throw new DomainViolation('A tariff needs a positive cost and a non-past effective date.');
         }
 
-        return $this->db->transactional(function () use ($actor, $code, $cost, $from, $now): int {
+        $tariff = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $code, $cost, $from, $now): ServiceTariff {
             $this->db->executeQuery('SELECT pg_advisory_xact_lock(901, hashtext(?))', [$code->value]);
-            $previous = $this->db->fetchAssociative('SELECT id, version, effective_from, effective_until FROM service_tariff
-                WHERE service_code=? ORDER BY version DESC LIMIT 1 FOR UPDATE', [$code->value]);
-            $start = DateSql::timestamp($from);
-            if ($previous !== false) {
-                if ($from <= new \DateTimeImmutable($previous['effective_from'])) {
+            $id = $this->db->fetchOne('SELECT id FROM service_tariff WHERE service_code=? ORDER BY version DESC LIMIT 1', [$code->value]);
+            $previous = $id === false ? null : $em->find(ServiceTariff::class, (int) $id, LockMode::PESSIMISTIC_WRITE);
+            if ($previous !== null) {
+                if ($from <= $previous->getEffectiveFrom()) {
                     throw new DomainViolation('The new tariff must start after the preceding version.');
                 }
-                if ($previous['effective_until'] === null || $from < new \DateTimeImmutable($previous['effective_until'])) {
-                    $this->db->update('service_tariff', ['effective_until' => $start], ['id' => $previous['id']]);
+                if ($previous->isEffectiveAt($from)) {
+                    $previous->endAt($from);
+                    // The exclusion constraint needs the earlier window closed before the new INSERT.
+                    $em->flush();
                 }
             }
+            $record = new ServiceTariff($code, ($previous?->getVersion() ?? 0) + 1, $cost, $from,
+                $em->getReference(User::class, $actor), $now);
+            $em->persist($record);
 
-            return (int) $this->db->fetchOne('INSERT INTO service_tariff (service_code, version, credit_cost, effective_from, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
-                [$code->value, ($previous === false ? 0 : (int) $previous['version']) + 1, $cost, $start, $actor, DateSql::timestamp($now)]);
+            return $record;
         });
+
+        return $tariff->getId();
     }
 }

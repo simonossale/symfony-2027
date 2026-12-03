@@ -6,10 +6,10 @@ services:
     App\:
         resource: '../src/'
         exclude:
+            - '../src/Doctrine/'
             - '../src/Entity/'
             - '../src/Enum/'
             - '../src/Message/'
-            - '../src/Service/WorkflowStatus.php'
             - '../src/Service/DomainViolation.php'
             - '../src/Kernel.php'
 

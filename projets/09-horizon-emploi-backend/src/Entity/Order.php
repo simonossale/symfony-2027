@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\OrderStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -187,5 +188,25 @@ class Order
     public function getInvoiceReference(): ?string
     {
         return $this->invoiceReference;
+    }
+
+    public function markPaid(DateTimeImmutable $at): void
+    {
+        $this->requirePending();
+        $this->paidAt = $at;
+        $this->status = OrderStatus::PAID;
+    }
+
+    public function cancel(): void
+    {
+        $this->requirePending();
+        $this->status = OrderStatus::CANCELLED;
+    }
+
+    private function requirePending(): void
+    {
+        if ($this->status !== OrderStatus::PENDING) {
+            throw new DomainViolation('Order is already settled or cancelled.');
+        }
     }
 }

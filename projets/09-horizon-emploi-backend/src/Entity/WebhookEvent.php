@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\WebhookStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -113,5 +114,28 @@ class WebhookEvent
     public function getErrorMessage(): ?string
     {
         return $this->errorMessage;
+    }
+
+    public function markProcessed(Payment $payment, DateTimeImmutable $at): void
+    {
+        $this->requireReceived();
+        $this->payment = $payment;
+        $this->processedAt = $at;
+        $this->status = WebhookStatus::PROCESSED;
+    }
+
+    public function markFailed(string $error, DateTimeImmutable $at): void
+    {
+        $this->requireReceived();
+        $this->errorMessage = $error;
+        $this->processedAt = $at;
+        $this->status = WebhookStatus::FAILED;
+    }
+
+    private function requireReceived(): void
+    {
+        if ($this->status !== WebhookStatus::RECEIVED) {
+            throw new DomainViolation('Payment event is already final.');
+        }
     }
 }

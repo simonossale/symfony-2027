@@ -37,10 +37,10 @@ final readonly class Access
         return $id === false ? throw new AccessDeniedException('Candidate profile required.') : (int) $id;
     }
 
-    public function recruiter(int $actor, array $offer): void
+    public function recruiter(int $actor, ?int $responsibleRecruiter): void
     {
         $this->requireRole($actor, Role::RECRUITER);
-        if ((int) $offer['responsible_recruiter_id'] !== $actor) {
+        if ($responsibleRecruiter !== $actor) {
             throw new AccessDeniedException('Offer belongs to another recruiter.');
         }
     }

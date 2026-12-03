@@ -115,4 +115,9 @@ class Plan
     {
         return $this->isActive;
     }
+
+    public function deactivate(): void
+    {
+        $this->isActive = false;
+    }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\PaymentStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -128,5 +129,26 @@ class Payment
     public function getConfirmedAt(): ?DateTimeImmutable
     {
         return $this->confirmedAt;
+    }
+
+    public function confirm(DateTimeImmutable $at): void
+    {
+        if ($this->status !== PaymentStatus::PENDING || $this->amountMinor !== $this->order->getAmountMinor()
+            || $this->currency !== $this->order->getCurrency()) {
+            throw new DomainViolation('Payment does not match a pending capture for the order.');
+        }
+        $this->status = PaymentStatus::CAPTURED;
+        $this->confirmedAt = $at;
+    }
+
+    public function recordRefund(int $amount): void
+    {
+        if ($this->status !== PaymentStatus::CAPTURED || $amount <= 0 || $amount > $this->amountMinor - $this->refundedMinor) {
+            throw new DomainViolation('Refund exceeds the captured amount.');
+        }
+        $this->refundedMinor += $amount;
+        if ($this->refundedMinor === $this->amountMinor) {
+            $this->status = PaymentStatus::REFUNDED;
+        }
     }
 }

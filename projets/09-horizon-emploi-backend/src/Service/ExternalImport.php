@@ -4,28 +4,49 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\ExternalJobSource;
 use App\Enum\Role;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 
 final readonly class ExternalImport
 {
-    public function __construct(private Connection $db, private Access $access, private ClockInterface $clock)
-    {
+    public function __construct(
+        private Connection $db,
+        private Access $access,
+        private ClockInterface $clock,
+        private OrmTransaction $transaction,
+    ) {
     }
 
     public function configure(int $admin, string $code, string $name, bool $enabled): int
     {
         $this->access->requireRole($admin, Role::ADMIN);
-        if (!preg_match('/\A[a-z0-9-]{1,80}\z/', $code) || trim($name) === '' || mb_strlen($name) > 120) {
+        if (!preg_match('/\A[a-z0-9-]{1,80}\z/', $code)) {
             throw new DomainViolation('Invalid source code or name.');
         }
 
-        return (int) $this->db->fetchOne('INSERT INTO external_job_source (code, name, enabled) VALUES (?, ?, ?)
-            ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, enabled=EXCLUDED.enabled RETURNING id',
-            [$code, trim($name), $enabled], [ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN]);
+        $record = $this->transaction->run(function (EntityManagerInterface $em) use ($code, $name, $enabled): ExternalJobSource {
+            $this->db->executeQuery('SELECT pg_advisory_xact_lock(910, hashtext(?))', [$code]);
+            $id = $this->db->fetchOne('SELECT id FROM external_job_source WHERE code=?', [$code]);
+            if ($id === false) {
+                $record = new ExternalJobSource($code, $name, $enabled);
+                $em->persist($record);
+
+                return $record;
+            }
+            $record = $em->find(ExternalJobSource::class, (int) $id, LockMode::PESSIMISTIC_WRITE);
+            $record->rename($name);
+            $enabled ? $record->enable() : $record->disable();
+
+            return $record;
+        });
+
+        return $record->getId();
     }
 
     public function import(int $admin, string $code, int $category, string $json): array
@@ -52,12 +73,13 @@ final readonly class ExternalImport
             $offers[$normalized['id']] = $normalized;
         }
 
-        return $this->db->transactional(function () use ($code, $category, $snapshot, $offers): array {
+        return $this->transaction->run(function (EntityManagerInterface $em) use ($code, $category, $snapshot, $offers): array {
             $source = $this->db->fetchOne('SELECT id FROM external_job_source WHERE code=? AND enabled FOR UPDATE', [$code]);
             if ($source === false || $this->db->fetchOne('SELECT id FROM category WHERE id=? AND is_active FOR SHARE', [$category]) === false) {
                 throw new DomainViolation('An enabled source and active category are required.');
             }
-            $now = DateSql::timestamp($this->clock->now());
+            $at = $this->clock->now();
+            $now = DateSql::timestamp($at);
             foreach ($offers as $offer) {
                 $slug = 'external-'.hash('sha256', $source.':'.$offer['id']);
                 $this->db->executeStatement(<<<'SQL'
@@ -80,7 +102,7 @@ final readonly class ExternalImport
                     WHERE external_source_id=? AND status='PUBLISHED' AND external_id NOT IN (?)",
                     [$now, $source, $offers === [] ? [''] : array_column($offers, 'id')],
                     [ParameterType::STRING, ParameterType::INTEGER, ArrayParameterType::STRING]);
-                $this->db->update('external_job_source', ['last_sync_at' => $now], ['id' => $source]);
+                $em->find(ExternalJobSource::class, (int) $source, LockMode::PESSIMISTIC_WRITE)->recordSync($at);
             }
 
             return ['received' => count($offers), 'closed' => (int) $closed, 'complete' => $snapshot['complete']];

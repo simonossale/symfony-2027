@@ -93,7 +93,7 @@ final class CommerceAiTest extends DatabaseTestCase
                 }
             };
             $retrying = new AiAssistance($this->db, $container->get('test.access'), $this->clock, $container->get('test.policy'),
-                $container->get('test.ledger'), $container->get('test.recruitment'), $fake);
+                $container->get('test.ledger'), $container->get('test.recruitment'), $fake, $container->get('test.transaction'));
             self::assertSame('RUNNING', $retrying->process($id));
             self::assertSame('RUNNING', $retrying->process($id));
             self::assertSame('FAILED', $retrying->process($id));

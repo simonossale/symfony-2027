@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -36,7 +37,7 @@ class ExternalJobSource
         ?DateTimeImmutable $lastSyncAt = null,
     ) {
         $this->code = $code;
-        $this->name = $name;
+        $this->rename($name);
         $this->enabled = $enabled;
         $this->lastSyncAt = $lastSyncAt;
     }
@@ -64,5 +65,32 @@ class ExternalJobSource
     public function getLastSyncAt(): ?DateTimeImmutable
     {
         return $this->lastSyncAt;
+    }
+
+    public function enable(): void
+    {
+        $this->enabled = true;
+    }
+
+    public function disable(): void
+    {
+        $this->enabled = false;
+    }
+
+    public function rename(string $name): void
+    {
+        $name = trim($name);
+        if ($name === '' || mb_strlen($name) > 120) {
+            throw new DomainViolation('Invalid source name.');
+        }
+        $this->name = $name;
+    }
+
+    public function recordSync(DateTimeImmutable $at): void
+    {
+        if (!$this->enabled) {
+            throw new DomainViolation('An enabled source is required.');
+        }
+        $this->lastSyncAt = $at;
     }
 }

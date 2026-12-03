@@ -6,6 +6,7 @@ namespace App\Entity;
 
 use App\Enum\Role;
 use App\Repository\UserRepository;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -174,5 +175,38 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface, JsonSer
     public function jsonSerialize(): array
     {
         return ['id' => $this->id, 'email' => $this->email, 'role' => $this->role->value];
+    }
+
+    public function activate(): void
+    {
+        $this->isActive = true;
+    }
+
+    public function deactivate(): void
+    {
+        $this->isActive = false;
+    }
+
+    public function changeRole(Role $role): void
+    {
+        $this->role = $role;
+    }
+
+    public function updateIdentity(string $email, string $firstName, string $lastName, ?string $phone): void
+    {
+        $email = self::normalizeEmail($email);
+        $firstName = trim($firstName);
+        $lastName = trim($lastName);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 180 || $firstName === '' || $lastName === ''
+            || mb_strlen($firstName) > 100 || mb_strlen($lastName) > 100 || ($phone !== null && mb_strlen($phone) > 30)) {
+            throw new DomainViolation('Invalid candidate identity.');
+        }
+        if ($this->email !== $email) {
+            $this->verifiedAt = null;
+        }
+        $this->email = $email;
+        $this->firstName = $firstName;
+        $this->lastName = $lastName;
+        $this->phone = $phone;
     }
 }

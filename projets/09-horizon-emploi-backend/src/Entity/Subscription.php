@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\SubscriptionStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -142,5 +143,25 @@ class Subscription
     public function getPlanSnapshot(): array
     {
         return $this->planSnapshot;
+    }
+
+    public function scheduleCancellation(): void
+    {
+        if ($this->status !== SubscriptionStatus::ACTIVE) {
+            throw new DomainViolation('Active subscription is unavailable.');
+        }
+        $this->cancelAtPeriodEnd = true;
+    }
+
+    public function recordPeriod(DateTimeImmutable $start, DateTimeImmutable $end): void
+    {
+        if ($end <= $start || $this->cancelAtPeriodEnd
+            || !in_array($this->status, [SubscriptionStatus::PENDING, SubscriptionStatus::ACTIVE], true)
+            || ($this->status === SubscriptionStatus::ACTIVE && $this->periodEnd != $start)) {
+            throw new DomainViolation('Invalid subscription period.');
+        }
+        $this->periodStart = $start;
+        $this->periodEnd = $end;
+        $this->status = SubscriptionStatus::ACTIVE;
     }
 }

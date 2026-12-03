@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\EntitlementKind;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -153,5 +154,43 @@ class Entitlement
     public function getUpdatedAt(): DateTimeImmutable
     {
         return $this->updatedAt;
+    }
+
+    public function remaining(DateTimeImmutable $at): int
+    {
+        if ($this->revokedAt !== null || $at < $this->validFrom || ($this->validUntil !== null && $at >= $this->validUntil)) {
+            return 0;
+        }
+
+        return $this->quota - $this->used;
+    }
+
+    public function reserve(int $units, DateTimeImmutable $at): void
+    {
+        if ($units <= 0 || $units > $this->remaining($at)) {
+            throw new DomainViolation('Insufficient entitlement balance.');
+        }
+        $this->used += $units;
+        $this->updatedAt = $at;
+    }
+
+    public function release(int $units, DateTimeImmutable $at): void
+    {
+        if ($this->kind !== EntitlementKind::UNIVERSAL_CREDIT || $units <= 0 || $units > $this->used) {
+            throw new DomainViolation('Invalid release of credit.');
+        }
+        $this->used -= $units;
+        $this->updatedAt = $at;
+    }
+
+    public function revoke(DateTimeImmutable $at): void
+    {
+        if ($this->kind === EntitlementKind::FREE_APPLICATION) {
+            throw new DomainViolation('The free application quota cannot be revoked.');
+        }
+        if ($this->revokedAt === null) {
+            $this->revokedAt = $at;
+            $this->updatedAt = $at;
+        }
     }
 }

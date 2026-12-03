@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\ApplicationStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -134,5 +135,25 @@ class Application
     public function getChargedCredits(): int
     {
         return $this->chargedCredits;
+    }
+
+    public function withdraw(DateTimeImmutable $at): void
+    {
+        $this->transitionTo(ApplicationStatus::WITHDRAWN, $at);
+    }
+
+    public function transitionTo(ApplicationStatus $status, DateTimeImmutable $at): void
+    {
+        $allowed = match ($this->status) {
+            ApplicationStatus::SUBMITTED => [ApplicationStatus::IN_REVIEW, ApplicationStatus::REJECTED, ApplicationStatus::WITHDRAWN],
+            ApplicationStatus::IN_REVIEW => [ApplicationStatus::SHORTLISTED, ApplicationStatus::REJECTED, ApplicationStatus::WITHDRAWN],
+            ApplicationStatus::SHORTLISTED => [ApplicationStatus::ACCEPTED, ApplicationStatus::REJECTED, ApplicationStatus::WITHDRAWN],
+            default => [],
+        };
+        if (!in_array($status, $allowed, true)) {
+            throw new DomainViolation('Application transition is unavailable.');
+        }
+        $this->status = $status;
+        $this->updatedAt = $at;
     }
 }

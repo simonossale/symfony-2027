@@ -59,6 +59,27 @@ final class IdentityRecruitmentTest extends DatabaseTestCase
         self::assertSame(0, $this->db->fetchOne('SELECT count(*) FROM favorite WHERE job_offer_id=?', [$offer]));
     }
 
+    public function testOrmPersistsProfileSkillsAndPostgresqlMicroseconds(): void
+    {
+        $container = self::getContainer();
+        $account = $container->get('test.account');
+        $skill = $container->get('test.backoffice')->saveSkill($this->admin, 'SKILL-'.$this->tag);
+        $account->changeSkill($this->user, 'SKILL-'.$this->tag, true);
+        $account->changeSkill($this->user, 'SKILL-'.$this->tag, true);
+        self::assertSame(1, $this->db->fetchOne('SELECT count(*) FROM candidate_skill WHERE candidate_id=? AND skill_id=?', [$this->candidate, $skill]));
+        $account->changeSkill($this->user, 'SKILL-'.$this->tag, false);
+        self::assertSame(0, $this->db->fetchOne('SELECT count(*) FROM candidate_skill WHERE candidate_id=? AND skill_id=?', [$this->candidate, $skill]));
+
+        $this->clock->sleep(0.125);
+        $offer = $this->offer();
+        $application = $container->get('test.recruitment')->submit($this->user, $offer, $this->resume);
+        $at = new \DateTimeImmutable($this->db->fetchOne('SELECT submitted_at FROM application WHERE id=?', [$application]));
+        self::assertSame('125000', $at->format('u'));
+        $account->updateProfile($this->user, 'Ville fictive', null, null);
+        self::assertSame('Ville fictive', $this->db->fetchOne('SELECT city FROM candidate_profile WHERE id=?', [$this->candidate]));
+        self::assertSame($application, $container->get('test.recruitment')->submit($this->user, $offer, $this->resume));
+    }
+
     public function testAdministrationProtectsAssignedRolesAndLogsOnlyIdentifyingKeys(): void
     {
         $backoffice = self::getContainer()->get('test.backoffice');

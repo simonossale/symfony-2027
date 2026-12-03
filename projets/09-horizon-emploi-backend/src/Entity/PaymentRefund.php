@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\RefundStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -119,5 +120,27 @@ class PaymentRefund
     public function getConfirmedAt(): ?DateTimeImmutable
     {
         return $this->confirmedAt;
+    }
+
+    public function confirm(DateTimeImmutable $at, string $providerRefundId): void
+    {
+        $this->requirePending();
+        $this->confirmedAt = $at;
+        $this->providerRefundId = $providerRefundId;
+        $this->status = RefundStatus::SUCCEEDED;
+    }
+
+    public function fail(string $providerRefundId): void
+    {
+        $this->requirePending();
+        $this->providerRefundId = $providerRefundId;
+        $this->status = RefundStatus::FAILED;
+    }
+
+    private function requirePending(): void
+    {
+        if ($this->status !== RefundStatus::PENDING) {
+            throw new DomainViolation('Conflicting refund confirmation.');
+        }
     }
 }

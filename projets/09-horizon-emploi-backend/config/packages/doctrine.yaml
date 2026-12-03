@@ -3,6 +3,8 @@ doctrine:
         url: '%env(DATABASE_URL)%'
         server_version: '17'
         schema_filter: '~^(?!messenger_messages$)~'
+        types:
+            datetimetz_immutable: App\Doctrine\PostgresqlDateTimeTzType
 
         logging: false
         profiling: false

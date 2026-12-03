@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -51,7 +52,7 @@ class Company
         ?string $phone = null,
         ?string $billingAddress = null,
     ) {
-        $this->name = $name;
+        $this->rename($name);
         $this->registrationNo = $registrationNo;
         $this->contactEmail = $contactEmail;
         $this->contactName = $contactName;
@@ -104,5 +105,19 @@ class Company
     public function getCreatedAt(): DateTimeImmutable
     {
         return $this->createdAt;
+    }
+
+    public function rename(string $name): void
+    {
+        $name = trim($name);
+        if ($name === '' || mb_strlen($name) > 180) {
+            throw new DomainViolation('Invalid company name.');
+        }
+        $this->name = $name;
+    }
+
+    public function deactivate(): void
+    {
+        $this->isActive = false;
     }
 }

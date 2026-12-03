@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\Notification;
 use App\Message\DeliverNotification;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\Messenger\MessageBusInterface;
 
@@ -16,6 +19,7 @@ final readonly class Notifications
         private MessageBusInterface $bus,
         private Access $access,
         private ClockInterface $clock,
+        private OrmTransaction $transaction,
     ) {
     }
 
@@ -46,11 +50,12 @@ final readonly class Notifications
     public function markRead(int $actor, int $notification): void
     {
         $this->access->role($actor);
-        $count = $this->db->executeStatement('UPDATE notification SET read_at=COALESCE(read_at, ?)
-            WHERE id=? AND user_id=? AND sent_at IS NOT NULL',
-            [DateSql::timestamp($this->clock->now()), $notification, $actor]);
-        if ($count !== 1) {
-            throw new DomainViolation('Notification is unavailable.');
-        }
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $notification): void {
+            $record = $em->find(Notification::class, $notification, LockMode::PESSIMISTIC_WRITE);
+            if ($record === null || $record->getRecipient()->getId() !== $actor) {
+                throw new DomainViolation('Notification is unavailable.');
+            }
+            $record->markRead($this->clock->now());
+        });
     }
 }

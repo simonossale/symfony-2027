@@ -4,9 +4,18 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\AiAnalysis;
+use App\Entity\AiUsage;
+use App\Entity\Application;
+use App\Entity\JobOffer;
+use App\Entity\Resume;
+use App\Entity\User;
+use App\Enum\AnalysisStatus;
 use App\Enum\Role;
 use App\Enum\ServiceCode;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
@@ -20,6 +29,7 @@ final readonly class AiAssistance
         private CreditLedger $ledger,
         private Recruitment $recruitment,
         private AiProvider $provider,
+        private OrmTransaction $transaction,
     ) {
     }
 
@@ -35,13 +45,13 @@ final readonly class AiAssistance
             throw new DomainViolation('Invalid analysis reference.');
         }
 
-        return $this->db->transactional(function () use ($actor, $reference, $kind, $resume, $offer, $application): int {
+        $record = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $reference, $kind, $resume, $offer, $application): AiAnalysis {
             $role = $this->access->role($actor);
             $candidate = $role === Role::CANDIDATE ? $this->access->candidate($actor, lock: true) : null;
             if ($application !== null) {
                 $target = $this->recruitment->application($application);
                 if ($role === Role::RECRUITER) {
-                    $this->access->recruiter($actor, $target);
+                    $this->access->recruiter($actor, (int) $target['responsible_recruiter_id']);
                 } elseif ($candidate !== (int) $target['candidate_id']) {
                     throw new AccessDeniedException('Analysis is outside this application scope.');
                 }
@@ -61,7 +71,7 @@ final readonly class AiAssistance
                     throw new DomainViolation('Conflicting analysis request.');
                 }
 
-                return (int) $existing['id'];
+                return $em->find(AiAnalysis::class, (int) $existing['id']);
             }
             $now = $this->clock->now();
             $cost = 0;
@@ -81,74 +91,70 @@ final readonly class AiAssistance
                 if ($resume !== null && $this->db->fetchOne('SELECT id FROM resume WHERE id=? AND candidate_id=?', [$resume, $candidate]) === false) {
                     throw new AccessDeniedException('Resume belongs to another candidate.');
                 }
-                $price = $this->ledger->tariff($service, $now);
-                $tariff = (int) $price['id'];
-                $cost = (int) $price['credit_cost'];
-                $lots = $this->ledger->universalLots($candidate, $cost, $now);
+                $tariff = $this->ledger->tariff($em, $service, $now);
+                $cost = $tariff->getCreditCost();
+                $lots = $this->ledger->universalLots($em, $candidate, $cost, $now);
             } else {
                 $this->validateAgency($actor, $role, $kind, $resume, $offer, $application, $now);
             }
 
-            $id = (int) $this->db->fetchOne("INSERT INTO ai_analysis
-                (requested_by, resume_id, job_offer_id, kind, status, request_key, input, created_at, application_id, tariff_id, charged_credits)
-                VALUES (?, ?, ?, ?, 'PENDING', ?, '{}', ?, ?, ?, ?) RETURNING id",
-                [$actor, $resume, $offer, $kind, $key, DateSql::timestamp($now), $application, $tariff, $cost]);
-            $this->ledger->apply($lots, 'analysis:'.$key, $now, analysis: $id);
+            $record = new AiAnalysis($em->getReference(User::class, $actor), $kind, AnalysisStatus::PENDING, $key, [], $now, $cost,
+                resume: $resume === null ? null : $em->getReference(Resume::class, $resume),
+                jobOffer: $offer === null ? null : $em->getReference(JobOffer::class, $offer),
+                application: $application === null ? null : $em->getReference(Application::class, $application), tariff: $tariff);
+            $em->persist($record);
+            $this->ledger->apply($em, $lots, 'analysis:'.$key, $now, $record);
 
-            return $id;
+            return $record;
         });
+
+        return $record->getId();
     }
 
     /** The deterministic local provider may run in this transaction. */
     public function process(int $analysis): string
     {
-        return $this->db->transactional(function () use ($analysis): string {
-            $row = $this->analysis($analysis, lock: true);
-            if (!in_array($row['status'], ['PENDING', 'RUNNING'], true)) {
-                return $row['status'];
+        return $this->transaction->run(function (EntityManagerInterface $em) use ($analysis): string {
+            $record = $this->lockedAnalysis($em, $analysis);
+            if (!in_array($record->getStatus(), [AnalysisStatus::PENDING, AnalysisStatus::RUNNING], true)) {
+                return $record->getStatus()->value;
             }
+            $record->start();
             $attempt = (int) $this->db->fetchOne('SELECT COALESCE(MAX(attempt_no), 0)+1 FROM ai_usage WHERE analysis_id=?', [$analysis]);
-            $response = $this->provider->analyze($row['kind'], [], $row['request_key'].':'.$attempt);
+            $response = $this->provider->analyze($record->getKind(), [], $record->getRequestKey().':'.$attempt);
             $now = $this->clock->now();
-            $this->db->insert('ai_usage', [
-                'analysis_id' => $analysis, 'attempt_no' => $attempt, 'provider' => 'demo', 'model' => 'demo-v1',
-                'input_tokens' => 0, 'output_tokens' => 0, 'cost_minor_estimate' => 0, 'currency' => 'EUR',
-                'created_at' => DateSql::timestamp($now),
-            ]);
+            $em->persist(new AiUsage($record, $attempt, 'demo', 'demo-v1', $now, 0, 0, 0, 'EUR'));
             if ($response['outcome'] === 'retry' && $attempt < 3) {
-                $this->db->update('ai_analysis', ['status' => 'RUNNING', 'error_code' => 'temporary_failure'], ['id' => $analysis]);
+                $record->recordRetry('temporary_failure');
 
-                return 'RUNNING';
+                return $record->getStatus()->value;
             }
             $success = $response['outcome'] === 'success';
-            $status = $success ? 'COMPLETED' : 'FAILED';
-            $this->ledger->settle($analysis, $success, $now);
-            $this->db->update('ai_analysis', [
-                'status' => $status, 'completed_at' => DateSql::timestamp($now),
-                'error_code' => $success ? null : 'provider_failure', 'result' => $success ? json_encode($response['result'], JSON_THROW_ON_ERROR) : null,
-            ], ['id' => $analysis]);
+            $this->ledger->settle($em, $analysis, $success, $now);
+            if ($success) {
+                $record->complete($response['result'], $now);
+            } else {
+                $record->fail('provider_failure', $now);
+            }
 
-            return $status;
+            return $record->getStatus()->value;
         });
     }
 
     public function cancel(int $actor, int $analysis): void
     {
         $this->access->role($actor);
-        $this->db->transactional(function () use ($actor, $analysis): void {
-            $row = $this->analysis($analysis, lock: true);
-            if ((int) $row['requested_by'] !== $actor) {
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $analysis): void {
+            $record = $this->lockedAnalysis($em, $analysis);
+            if ($record->getRequestedBy()->getId() !== $actor) {
                 throw new AccessDeniedException('Analysis belongs to another user.');
             }
-            if ($row['status'] === 'CANCELLED') {
+            if ($record->getStatus() === AnalysisStatus::CANCELLED) {
                 return;
             }
-            if (!in_array($row['status'], ['PENDING', 'RUNNING'], true)) {
-                throw new DomainViolation('Analysis is already final.');
-            }
             $now = $this->clock->now();
-            $this->ledger->settle($analysis, false, $now);
-            $this->db->update('ai_analysis', ['status' => 'CANCELLED', 'completed_at' => DateSql::timestamp($now)], ['id' => $analysis]);
+            $record->cancel($now);
+            $this->ledger->settle($em, $analysis, false, $now);
         });
     }
 
@@ -159,19 +165,14 @@ final readonly class AiAssistance
             throw new AccessDeniedException('A human staff reviewer is required.');
         }
 
-        return $this->db->transactional(function () use ($actor, $analysis, $role): array {
-            $row = $this->analysis($analysis, lock: true);
-            if ($role === Role::RECRUITER && (int) $row['requested_by'] !== $actor) {
+        return $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $analysis, $role): array {
+            $record = $this->lockedAnalysis($em, $analysis);
+            if ($role === Role::RECRUITER && $record->getRequestedBy()->getId() !== $actor) {
                 throw new AccessDeniedException('Analysis is outside this recruiter scope.');
             }
-            if ($row['status'] !== 'COMPLETED') {
-                throw new DomainViolation('Only a completed analysis can be reviewed.');
-            }
-            if ($row['reviewed_at'] === null) {
-                $this->db->update('ai_analysis', ['reviewed_by' => $actor, 'reviewed_at' => DateSql::timestamp($this->clock->now())], ['id' => $analysis]);
-            }
+            $record->review($em->find(User::class, $actor, LockMode::PESSIMISTIC_READ), $this->clock->now());
 
-            return json_decode($row['result'], true, flags: JSON_THROW_ON_ERROR);
+            return $record->getReviewedResult();
         });
     }
 
@@ -209,9 +210,15 @@ final readonly class AiAssistance
         }
     }
 
-    private function analysis(int $id, bool $lock = false): array
+    private function lockedAnalysis(EntityManagerInterface $em, int $id): AiAnalysis
     {
-        return $this->db->fetchAssociative('SELECT * FROM ai_analysis WHERE id=?'.($lock ? ' FOR UPDATE' : ''), [$id])
+        return $em->find(AiAnalysis::class, $id, LockMode::PESSIMISTIC_WRITE)
+            ?? throw new DomainViolation('Unknown analysis.');
+    }
+
+    private function analysis(int $id): array
+    {
+        return $this->db->fetchAssociative('SELECT requested_by, status, reviewed_at, result FROM ai_analysis WHERE id=?', [$id])
             ?: throw new DomainViolation('Unknown analysis.');
     }
 }

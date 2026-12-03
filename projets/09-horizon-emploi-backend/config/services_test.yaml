@@ -24,3 +24,4 @@ services:
     test.export: { alias: App\Service\OfferExport, public: true }
     test.backoffice: { alias: App\Service\Backoffice, public: true }
     test.rights: { alias: App\Service\CandidateRights, public: true }
+    test.transaction: { alias: App\Service\OrmTransaction, public: true }

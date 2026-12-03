@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\CareerEntryType;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -51,12 +52,7 @@ class CareerEntry
         ?string $description = null,
     ) {
         $this->candidate = $candidate;
-        $this->type = $type;
-        $this->organization = $organization;
-        $this->title = $title;
-        $this->startDate = $startDate;
-        $this->endDate = $endDate;
-        $this->description = $description;
+        $this->edit($type, $organization, $title, $startDate, $endDate, $description);
     }
 
     public function getId(): ?int
@@ -102,5 +98,34 @@ class CareerEntry
     public function isOngoing(): bool
     {
         return $this->endDate === null;
+    }
+
+    public function changePeriod(DateTimeImmutable $start, ?DateTimeImmutable $end): void
+    {
+        if ($end !== null && $end->format('Y-m-d') < $start->format('Y-m-d')) {
+            throw new DomainViolation('Invalid experience or education period.');
+        }
+        $this->startDate = $start;
+        $this->endDate = $end;
+    }
+
+    public function edit(
+        CareerEntryType $type,
+        string $organization,
+        string $title,
+        DateTimeImmutable $start,
+        ?DateTimeImmutable $end,
+        ?string $description,
+    ): void {
+        $organization = trim($organization);
+        $title = trim($title);
+        if ($organization === '' || $title === '' || mb_strlen($organization) > 160 || mb_strlen($title) > 160) {
+            throw new DomainViolation('Organization and title are required.');
+        }
+        $this->changePeriod($start, $end);
+        $this->type = $type;
+        $this->organization = $organization;
+        $this->title = $title;
+        $this->description = $description;
     }
 }

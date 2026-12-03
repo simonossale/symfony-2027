@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\CandidateProfile;
+use App\Entity\Resume;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -14,6 +18,7 @@ final readonly class ResumeStorage
         private Connection $db,
         private Access $access,
         private ClockInterface $clock,
+        private OrmTransaction $transaction,
         #[Autowire('%kernel.project_dir%/var/private/resumes')] private string $directory,
     ) {
     }
@@ -33,7 +38,7 @@ final readonly class ResumeStorage
         $path = $this->path($key);
         $created = false;
         try {
-            return $this->db->transactional(function () use ($actor, $name, $contents, $key, $path, $size, &$created): int {
+            $resume = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $name, $contents, $key, $path, $size, &$created): Resume {
                 $candidate = $this->access->candidate($actor, lock: true);
                 $stream = fopen($path, 'xb');
                 if ($stream === false) {
@@ -48,13 +53,15 @@ final readonly class ResumeStorage
                     fclose($stream);
                 }
 
-                return (int) $this->db->fetchOne(<<<'SQL'
-                    INSERT INTO resume (candidate_id, version, storage_key, original_name, mime_type, size_bytes, sha256, created_at)
-                    SELECT ?, COALESCE(MAX(version), 0) + 1, ?, ?, 'application/pdf', ?, ?, ?
-                    FROM resume WHERE candidate_id = ?
-                    RETURNING id
-                    SQL, [$candidate, $key, $name, $size, hash('sha256', $contents), DateSql::timestamp($this->clock->now()), $candidate]);
+                $version = (int) $this->db->fetchOne('SELECT COALESCE(MAX(version), 0)+1 FROM resume WHERE candidate_id=?', [$candidate]);
+                $resume = new Resume($em->getReference(CandidateProfile::class, $candidate), $version, $key, $name,
+                    'application/pdf', $size, hash('sha256', $contents), $this->clock->now());
+                $em->persist($resume);
+
+                return $resume;
             });
+
+            return $resume->getId();
         } catch (\Throwable $error) {
             if ($created) {
                 @unlink($path);
@@ -66,8 +73,12 @@ final readonly class ResumeStorage
     public function archive(int $actor, int $resume): void
     {
         $candidate = $this->access->candidate($actor);
-        $this->db->executeStatement('UPDATE resume SET archived_at=COALESCE(archived_at, ?) WHERE id=? AND candidate_id=?',
-            [DateSql::timestamp($this->clock->now()), $resume, $candidate]);
+        $this->transaction->run(function (EntityManagerInterface $em) use ($candidate, $resume): void {
+            $record = $em->find(Resume::class, $resume, LockMode::PESSIMISTIC_WRITE);
+            if ($record !== null && $record->getCandidate()->getId() === $candidate) {
+                $record->archive($this->clock->now());
+            }
+        });
     }
 
     public function download(int $actor, int $resume): string

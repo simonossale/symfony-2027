@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\AnalysisStatus;
+use App\Enum\Role;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -187,5 +189,73 @@ class AiAnalysis
     public function getChargedCredits(): int
     {
         return $this->chargedCredits;
+    }
+
+    public function start(): void
+    {
+        if (!in_array($this->status, [AnalysisStatus::PENDING, AnalysisStatus::RUNNING], true)) {
+            throw new DomainViolation('Analysis is already final.');
+        }
+        $this->status = AnalysisStatus::RUNNING;
+        $this->errorCode = null;
+    }
+
+    public function recordRetry(string $errorCode): void
+    {
+        $this->requireRunning();
+        $this->errorCode = $errorCode;
+    }
+
+    public function complete(array $result, DateTimeImmutable $at): void
+    {
+        $this->requireRunning();
+        $this->result = $result;
+        $this->errorCode = null;
+        $this->completedAt = $at;
+        $this->status = AnalysisStatus::COMPLETED;
+    }
+
+    public function fail(string $errorCode, DateTimeImmutable $at): void
+    {
+        $this->requireRunning();
+        $this->errorCode = $errorCode;
+        $this->result = null;
+        $this->completedAt = $at;
+        $this->status = AnalysisStatus::FAILED;
+    }
+
+    public function cancel(DateTimeImmutable $at): void
+    {
+        if ($this->status === AnalysisStatus::CANCELLED) {
+            return;
+        }
+        if (!in_array($this->status, [AnalysisStatus::PENDING, AnalysisStatus::RUNNING], true)) {
+            throw new DomainViolation('Analysis is already final.');
+        }
+        $this->completedAt = $at;
+        $this->status = AnalysisStatus::CANCELLED;
+    }
+
+    public function review(User $reviewer, DateTimeImmutable $at): void
+    {
+        if ($this->status !== AnalysisStatus::COMPLETED || $reviewer->getRole() === Role::CANDIDATE) {
+            throw new DomainViolation('A completed analysis and a staff reviewer are required.');
+        }
+        if ($this->reviewedAt === null) {
+            $this->reviewedBy = $reviewer;
+            $this->reviewedAt = $at;
+        }
+    }
+
+    public function getReviewedResult(): ?array
+    {
+        return $this->reviewedAt === null ? null : $this->result;
+    }
+
+    private function requireRunning(): void
+    {
+        if ($this->status !== AnalysisStatus::RUNNING) {
+            throw new DomainViolation('Analysis is not running.');
+        }
     }
 }

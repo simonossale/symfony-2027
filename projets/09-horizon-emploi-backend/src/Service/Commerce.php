@@ -4,9 +4,27 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\CandidateProfile;
+use App\Entity\Company;
+use App\Entity\Entitlement;
+use App\Entity\JobOffer;
+use App\Entity\Order;
+use App\Entity\Payment;
+use App\Entity\PaymentRefund;
+use App\Entity\Plan;
+use App\Entity\Subscription;
+use App\Entity\User;
+use App\Entity\WebhookEvent;
+use App\Enum\EntitlementKind;
+use App\Enum\OrderStatus;
+use App\Enum\PaymentStatus;
 use App\Enum\PlanKind;
+use App\Enum\RefundStatus;
 use App\Enum\Role;
+use App\Enum\SubscriptionStatus;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 
 final readonly class Commerce
@@ -17,6 +35,7 @@ final readonly class Commerce
         private PlatformPolicy $policy,
         private PaymentVerifier $verifier,
         private ClockInterface $clock,
+        private OrmTransaction $transaction,
     ) {
     }
 
@@ -26,7 +45,7 @@ final readonly class Commerce
             throw new DomainViolation('Invalid commercial order reference.');
         }
 
-        return $this->db->transactional(function () use ($actor, $plan, $reference, $company, $offer, $recurring): int {
+        $order = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $plan, $reference, $company, $offer, $recurring): Order {
             if (!$this->policy->allows('commercial_offers', lock: true)) {
                 throw new DomainViolation('Commercial orders are unavailable.');
             }
@@ -40,52 +59,67 @@ final readonly class Commerce
                 }
             }
             $this->db->executeQuery('SELECT pg_advisory_xact_lock(902, hashtext(?))', [$reference]);
-            $existing = $this->db->fetchAssociative('SELECT id, plan_id, company_id, candidate_id, job_offer_id, created_by,
-                subscription_id FROM recruitment_order WHERE reference=?', [$reference]);
-            if ($existing !== false) {
-                if ((int) $existing['plan_id'] !== $plan || (int) $existing['created_by'] !== $actor
-                    || $this->id($existing['company_id']) !== $company || $this->id($existing['candidate_id']) !== $candidate
-                    || $this->id($existing['job_offer_id']) !== $offer || ($existing['subscription_id'] !== null) !== $recurring) {
+            $existing = $em->getRepository(Order::class)->findOneBy(['reference' => $reference]);
+            if ($existing !== null) {
+                if ($existing->getPlan()->getId() !== $plan || $existing->getCreatedBy()?->getId() !== $actor
+                    || $existing->getCompany()?->getId() !== $company || $existing->getCandidate()?->getId() !== $candidate
+                    || $existing->getJobOffer()?->getId() !== $offer || ($existing->getSubscription() !== null) !== $recurring) {
                     throw new DomainViolation('Order reference is already in use.');
                 }
 
-                return (int) $existing['id'];
+                return $existing;
             }
-            $row = $this->db->fetchAssociative('SELECT * FROM plan WHERE id=? AND is_active FOR SHARE', [$plan]);
-            if ($row === false) {
+            $plan = $em->find(Plan::class, $plan, LockMode::PESSIMISTIC_READ);
+            if ($plan?->getIsActive() !== true) {
                 throw new DomainViolation('Plan is unavailable.');
             }
-            $kind = PlanKind::from($row['kind']);
+            $kind = $plan->getKind();
             if (($kind === PlanKind::UNIVERSAL_CREDIT) !== ($candidate !== null)
                 || ($kind === PlanKind::FEATURED) !== ($offer !== null)
-                || ($recurring && $row['interval_unit'] === null)) {
+                || ($recurring && $plan->getIntervalUnit() === null)) {
                 throw new DomainViolation('Plan terms do not match the beneficiary, offer or renewal.');
             }
-            if ($offer !== null && $this->db->fetchOne('SELECT id FROM job_offer WHERE id=? AND company_id=? AND responsible_recruiter_id=? FOR SHARE',
-                [$offer, $company, $actor]) === false) {
-                throw new DomainViolation('Offer is outside the recruiter scope.');
+            $job = null;
+            if ($offer !== null) {
+                $job = $em->find(JobOffer::class, $offer, LockMode::PESSIMISTIC_READ);
+                if ($job === null || $job->getCompany()?->getId() !== $company || $job->getResponsibleRecruiter()?->getId() !== $actor) {
+                    throw new DomainViolation('Offer is outside the recruiter scope.');
+                }
             }
 
-            $snapshot = json_encode(array_intersect_key($row, array_flip(['code', 'name', 'kind', 'price_minor', 'currency', 'quota', 'duration_days', 'interval_unit'])), JSON_THROW_ON_ERROR);
-            $time = DateSql::timestamp($this->clock->now());
-            $subscription = $recurring ? $this->db->fetchOne("INSERT INTO subscription
-                (company_id, candidate_id, plan_id, provider, status, cancel_at_period_end, created_at, plan_snapshot)
-                VALUES (?, ?, ?, 'demo', 'PENDING', false, ?, ?) RETURNING id", [$company, $candidate, $plan, $time, $snapshot]) : null;
+            $snapshot = [
+                'code' => $plan->getCode(), 'name' => $plan->getName(), 'kind' => $kind->value,
+                'price_minor' => $plan->getPriceMinor(), 'currency' => $plan->getCurrency(), 'quota' => $plan->getQuota(),
+                'duration_days' => $plan->getDurationDays(), 'interval_unit' => $plan->getIntervalUnit(),
+            ];
+            $now = $this->clock->now();
+            $buyer = $candidate === null ? null : $em->getReference(CandidateProfile::class, $candidate);
+            $client = $company === null ? null : $em->getReference(Company::class, $company);
+            $subscription = null;
+            if ($recurring) {
+                $subscription = new Subscription($plan, 'demo', SubscriptionStatus::PENDING, false, $now, $snapshot, $client, $buyer);
+                $em->persist($subscription);
+            }
+            $order = new Order($plan, $reference, $plan->getPriceMinor(), $plan->getCurrency(), $snapshot, OrderStatus::PENDING, $now,
+                $client, $buyer, $subscription, createdBy: $em->getReference(User::class, $actor), jobOffer: $job);
+            $em->persist($order);
 
-            return (int) $this->db->fetchOne("INSERT INTO recruitment_order
-                (company_id, candidate_id, plan_id, subscription_id, created_by, job_offer_id, reference, amount_minor, currency, plan_snapshot, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?) RETURNING id",
-                [$company, $candidate, $plan, $subscription, $actor, $offer, $reference, $row['price_minor'], $row['currency'], $snapshot, $time]);
+            return $order;
         });
+
+        return $order->getId();
     }
 
     public function cancelAtPeriodEnd(int $actor, int $subscription): void
     {
         $candidate = $this->access->candidate($actor);
-        if ($this->db->executeStatement("UPDATE subscription SET cancel_at_period_end=true WHERE id=? AND candidate_id=? AND status='ACTIVE'",
-            [$subscription, $candidate]) !== 1) {
-            throw new DomainViolation('Active subscription is unavailable.');
-        }
+        $this->transaction->run(static function (EntityManagerInterface $em) use ($candidate, $subscription): void {
+            $record = $em->find(Subscription::class, $subscription, LockMode::PESSIMISTIC_WRITE);
+            if ($record === null || $record->getCandidate()?->getId() !== $candidate) {
+                throw new DomainViolation('Active subscription is unavailable.');
+            }
+            $record->scheduleCancellation();
+        });
     }
 
     public function prepareRenewal(int $subscription, string $reference): int
@@ -94,30 +128,32 @@ final readonly class Commerce
             throw new DomainViolation('Invalid commercial renewal reference.');
         }
 
-        return $this->db->transactional(function () use ($subscription, $reference): int {
+        $order = $this->transaction->run(function (EntityManagerInterface $em) use ($subscription, $reference): Order {
             if (!$this->policy->allows('commercial_offers', lock: true)) {
                 throw new DomainViolation('Commercial renewal is unavailable.');
             }
-            $row = $this->db->fetchAssociative('SELECT * FROM subscription WHERE id=? FOR UPDATE', [$subscription]);
+            $record = $em->find(Subscription::class, $subscription, LockMode::PESSIMISTIC_WRITE);
             $now = $this->clock->now();
-            if ($row === false || $row['status'] !== 'ACTIVE' || $row['cancel_at_period_end'] || $row['period_end'] === null
-                || new \DateTimeImmutable($row['period_end']) > $now) {
+            $nextPeriod = $record?->getPeriodEnd();
+            if ($record?->getStatus() !== SubscriptionStatus::ACTIVE || $record->getCancelAtPeriodEnd()
+                || $nextPeriod === null || $nextPeriod > $now) {
                 throw new DomainViolation('Subscription is not due for renewal.');
             }
-            $existing = $this->db->fetchOne('SELECT id FROM recruitment_order WHERE subscription_id=? AND billing_period_start=?',
-                [$subscription, $row['period_end']]);
-            if ($existing !== false) {
-                return (int) $existing;
+            $orders = $em->getRepository(Order::class);
+            $existing = $orders->findOneBy(['subscription' => $record, 'billingPeriodStart' => $nextPeriod]);
+            if ($existing !== null) {
+                return $existing;
             }
-            $initial = $this->db->fetchAssociative('SELECT job_offer_id, amount_minor, currency FROM recruitment_order
-                WHERE subscription_id=? AND billing_period_start IS NULL ORDER BY id LIMIT 1', [$subscription]);
+            $initial = $orders->findOneBy(['subscription' => $record, 'billingPeriodStart' => null], ['id' => 'ASC'])
+                ?? throw new DomainViolation('Subscription has no initial order.');
+            $order = new Order($record->getPlan(), $reference, $initial->getAmountMinor(), $initial->getCurrency(), $record->getPlanSnapshot(),
+                OrderStatus::PENDING, $now, $record->getCompany(), $record->getCandidate(), $record, $nextPeriod, jobOffer: $initial->getJobOffer());
+            $em->persist($order);
 
-            return (int) $this->db->fetchOne("INSERT INTO recruitment_order
-                (company_id, candidate_id, plan_id, subscription_id, billing_period_start, job_offer_id, reference, amount_minor, currency, plan_snapshot, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?) RETURNING id",
-                [$row['company_id'], $row['candidate_id'], $row['plan_id'], $subscription, $row['period_end'],
-                    $initial['job_offer_id'], $reference, $initial['amount_minor'], $initial['currency'], $row['plan_snapshot'], DateSql::timestamp($now)]);
+            return $order;
         });
+
+        return $order->getId();
     }
 
     public function webhook(string $body, string $signature): string
@@ -126,7 +162,7 @@ final readonly class Commerce
         ksort($data);
         $fingerprint = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
 
-        return $this->db->transactional(function () use ($data, $fingerprint): string {
+        return $this->transaction->run(function (EntityManagerInterface $em) use ($data, $fingerprint): string {
             $now = $this->clock->now();
             $time = DateSql::timestamp($now);
             $id = $this->db->fetchOne("INSERT INTO webhook_event (provider, external_event_id, event_type, payload, status, received_at)
@@ -142,16 +178,19 @@ final readonly class Commerce
                 return $existing['status'];
             }
             try {
-                $payment = $this->db->transactional(fn (): int => $data['type'] === 'captured'
-                    ? $this->capture($data, $now) : $this->settleRefund($data, $now));
+                // A savepoint separates payment effects from the receipt of the verified event.
+                $payment = $this->transaction->run(fn (EntityManagerInterface $em): Payment => $data['type'] === 'captured'
+                    ? $this->capture($em, $data, $now) : $this->settleRefund($em, $data, $now));
             } catch (DomainViolation) {
-                $this->db->update('webhook_event', ['status' => 'FAILED', 'processed_at' => $time, 'error_message' => 'event_mismatch'], ['id' => $id]);
+                $event = $em->find(WebhookEvent::class, (int) $id);
+                $event->markFailed('event_mismatch', $now);
 
-                return 'FAILED';
+                return $event->getStatus()->value;
             }
-            $this->db->update('webhook_event', ['status' => 'PROCESSED', 'processed_at' => $time, 'payment_id' => $payment], ['id' => $id]);
+            $event = $em->find(WebhookEvent::class, (int) $id);
+            $event->markProcessed($payment, $now);
 
-            return 'PROCESSED';
+            return $event->getStatus()->value;
         });
     }
 
@@ -162,129 +201,131 @@ final readonly class Commerce
             throw new DomainViolation('A valid refund key and positive amount are required.');
         }
 
-        return $this->db->transactional(function () use ($actor, $payment, $amount, $key, $reason): int {
+        $refund = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $payment, $amount, $key, $reason): PaymentRefund {
             $this->db->executeQuery('SELECT pg_advisory_xact_lock(903, hashtext(?))', [$key]);
-            $existing = $this->db->fetchAssociative('SELECT id, payment_id, amount_minor, requested_by FROM payment_refund WHERE request_key=?', [$key]);
-            if ($existing !== false) {
-                if ((int) $existing['payment_id'] !== $payment || (int) $existing['amount_minor'] !== $amount
-                    || (int) $existing['requested_by'] !== $actor) {
+            $existing = $em->getRepository(PaymentRefund::class)->findOneBy(['requestKey' => $key]);
+            if ($existing !== null) {
+                if ($existing->getPayment()->getId() !== $payment || $existing->getAmountMinor() !== $amount
+                    || $existing->getRequestedBy()?->getId() !== $actor) {
                     throw new DomainViolation('Conflicting refund request.');
                 }
 
-                return (int) $existing['id'];
+                return $existing;
             }
-            $row = $this->db->fetchAssociative('SELECT amount_minor, status FROM payment WHERE id=? FOR UPDATE', [$payment]);
+            $record = $em->find(Payment::class, $payment, LockMode::PESSIMISTIC_WRITE);
             $reserved = (int) $this->db->fetchOne("SELECT COALESCE(SUM(amount_minor), 0) FROM payment_refund WHERE payment_id=? AND status IN ('PENDING', 'SUCCEEDED')", [$payment]);
-            if ($row === false || $row['status'] !== 'CAPTURED' || $amount > (int) $row['amount_minor'] - $reserved) {
+            if ($record?->getStatus() !== PaymentStatus::CAPTURED || $amount > $record->getAmountMinor() - $reserved) {
                 throw new DomainViolation('Refund exceeds the unreserved captured amount.');
             }
+            $refund = new PaymentRefund($record, $key, $amount, RefundStatus::PENDING, $this->clock->now(),
+                $em->getReference(User::class, $actor), reason: $reason);
+            $em->persist($refund);
 
-            return (int) $this->db->fetchOne("INSERT INTO payment_refund (payment_id, requested_by, request_key, amount_minor, reason, status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'PENDING', ?) RETURNING id", [$payment, $actor, $key, $amount, $reason, DateSql::timestamp($this->clock->now())]);
+            return $refund;
         });
+
+        return $refund->getId();
     }
 
     public function revokeAfterPartialRefund(int $actor, int $payment): void
     {
         $this->access->requireRole($actor, Role::ADMIN);
-        $this->db->transactional(function () use ($payment): void {
-            $order = $this->db->fetchOne("SELECT order_id FROM payment WHERE id=? AND status='CAPTURED'
-                AND refunded_minor>0 AND refunded_minor<amount_minor FOR UPDATE", [$payment]);
-            if ($order === false) {
+        $this->transaction->run(function (EntityManagerInterface $em) use ($payment): void {
+            $record = $em->find(Payment::class, $payment, LockMode::PESSIMISTIC_WRITE);
+            if ($record?->getStatus() !== PaymentStatus::CAPTURED || $record->getRefundedMinor() === 0) {
                 throw new DomainViolation('A confirmed partial refund is required.');
             }
-            $time = DateSql::timestamp($this->clock->now());
-            $this->db->executeStatement('UPDATE entitlement SET revoked_at=?, updated_at=? WHERE order_id=? AND revoked_at IS NULL',
-                [$time, $time, $order]);
+            $this->revokeRights($em, $record->getOrder(), $this->clock->now());
         });
     }
 
-    private function capture(array $event, \DateTimeImmutable $at): int
+    private function capture(EntityManagerInterface $em, array $event, \DateTimeImmutable $at): Payment
     {
         // Serialize provider reference reuse across different orders.
         $this->db->executeQuery('SELECT pg_advisory_xact_lock(904, hashtext(?))', [$event['payment']]);
-        $order = $this->db->fetchAssociative('SELECT * FROM recruitment_order WHERE reference=? FOR UPDATE', [$event['order']]);
-        if ($order === false || (int) $order['amount_minor'] !== $event['amount'] || $order['currency'] !== $event['currency']) {
+        $id = $this->db->fetchOne('SELECT id FROM recruitment_order WHERE reference=?', [$event['order']]);
+        $order = $id === false ? null : $em->find(Order::class, (int) $id, LockMode::PESSIMISTIC_WRITE);
+        if ($order === null || $order->getAmountMinor() !== $event['amount'] || $order->getCurrency() !== $event['currency']) {
             throw new DomainViolation('Payment differs from order.');
         }
-        $existing = $this->db->fetchAssociative("SELECT id, order_id, status FROM payment WHERE provider='demo' AND provider_payment_id=?", [$event['payment']]);
-        if ($existing !== false) {
-            if ((int) $existing['order_id'] === (int) $order['id'] && in_array($existing['status'], ['CAPTURED', 'REFUNDED'], true)) {
-                return (int) $existing['id'];
+        $existing = $em->getRepository(Payment::class)->findOneBy(['provider' => 'demo', 'providerPaymentId' => $event['payment']]);
+        if ($existing !== null) {
+            $em->refresh($existing, LockMode::PESSIMISTIC_READ);
+            if ($existing->getOrder() === $order && in_array($existing->getStatus(), [PaymentStatus::CAPTURED, PaymentStatus::REFUNDED], true)) {
+                return $existing;
             }
             throw new DomainViolation('Conflicting payment reference.');
         }
-        if ($order['status'] !== 'PENDING') {
-            throw new DomainViolation('Order is already settled or cancelled.');
-        }
-        if ($order['subscription_id'] !== null) {
-            $subscription = $this->db->fetchAssociative('SELECT status, period_end, cancel_at_period_end
-                FROM subscription WHERE id=? FOR UPDATE', [$order['subscription_id']]);
-            if ($subscription['cancel_at_period_end'] || ($order['billing_period_start'] !== null
-                && ($subscription['status'] !== 'ACTIVE' || $subscription['period_end'] !== $order['billing_period_start']))
-                || ($order['billing_period_start'] === null && $subscription['status'] !== 'PENDING')) {
+        $order->markPaid($at);
+        $payment = new Payment($order, 'demo', $event['amount'], $event['currency'], PaymentStatus::PENDING, 0, $at,
+            providerPaymentId: $event['payment']);
+        $payment->confirm($at);
+        $em->persist($payment);
+
+        $snapshot = $order->getPlanSnapshot();
+        $start = $order->getBillingPeriodStart() ?? $at;
+        $end = null;
+        $subscription = $order->getSubscription();
+        if ($subscription !== null) {
+            $em->refresh($subscription, LockMode::PESSIMISTIC_WRITE);
+            $expected = $order->getBillingPeriodStart() === null ? SubscriptionStatus::PENDING : SubscriptionStatus::ACTIVE;
+            if ($subscription->getStatus() !== $expected) {
                 throw new DomainViolation('Subscription no longer allows this capture.');
             }
-        }
-        $time = DateSql::timestamp($at);
-        $payment = (int) $this->db->fetchOne("INSERT INTO payment
-            (order_id, provider, provider_payment_id, amount_minor, currency, status, refunded_minor, created_at, confirmed_at)
-            VALUES (?, 'demo', ?, ?, ?, 'CAPTURED', 0, ?, ?) RETURNING id",
-            [$order['id'], $event['payment'], $event['amount'], $event['currency'], $time, $time]);
-        $this->db->update('recruitment_order', ['status' => 'PAID', 'paid_at' => $time], ['id' => $order['id']]);
-        $snapshot = json_decode($order['plan_snapshot'], true, flags: JSON_THROW_ON_ERROR);
-        $start = $order['billing_period_start'] === null ? $at : new \DateTimeImmutable($order['billing_period_start']);
-        $end = null;
-        if ($order['subscription_id'] !== null) {
-            $period = $snapshot['interval_unit'] === 'YEAR' ? '+1 year' : '+1 month';
-            $end = $this->advancePeriod($start, $period);
-            $this->db->executeStatement("UPDATE subscription SET status='ACTIVE', period_start=?, period_end=? WHERE id=?",
-                [DateSql::timestamp($start), DateSql::timestamp($end), $order['subscription_id']]);
+            $end = $this->advancePeriod($start, $snapshot['interval_unit'] === 'YEAR' ? '+1 year' : '+1 month');
+            $subscription->recordPeriod($start, $end);
         } elseif ($snapshot['duration_days'] !== null) {
             $end = $start->modify('+'.(int) $snapshot['duration_days'].' days');
         }
-        $this->db->insert('entitlement', [
-            'order_id' => $order['id'], 'company_id' => $order['company_id'], 'candidate_id' => $order['candidate_id'],
-            'job_offer_id' => $order['job_offer_id'], 'kind' => $snapshot['kind'], 'quota' => $snapshot['quota'], 'used' => 0,
-            'valid_from' => DateSql::timestamp($start), 'valid_until' => $end === null ? null : DateSql::timestamp($end), 'updated_at' => $time,
-        ]);
+
+        // The entitlement trigger reads the captured payment and paid order in this transaction.
+        $em->flush();
+        $em->persist(new Entitlement(EntitlementKind::from($snapshot['kind']), (int) $snapshot['quota'], 0, $start, $at,
+            $order, $order->getCompany(), $order->getCandidate(), $order->getJobOffer(), $end));
 
         return $payment;
     }
 
-    private function settleRefund(array $event, \DateTimeImmutable $at): int
+    private function settleRefund(EntityManagerInterface $em, array $event, \DateTimeImmutable $at): Payment
     {
-        $payment = $this->db->fetchAssociative("SELECT p.* FROM payment p JOIN recruitment_order o ON o.id=p.order_id
-            WHERE p.provider='demo' AND p.provider_payment_id=? AND o.reference=? FOR UPDATE OF p", [$event['payment'], $event['order']]);
-        if ($payment === false || $payment['currency'] !== $event['currency'] || !in_array($payment['status'], ['CAPTURED', 'REFUNDED'], true)) {
+        $id = $this->db->fetchOne("SELECT p.id FROM payment p JOIN recruitment_order o ON o.id=p.order_id
+            WHERE p.provider='demo' AND p.provider_payment_id=? AND o.reference=?", [$event['payment'], $event['order']]);
+        $payment = $id === false ? null : $em->find(Payment::class, (int) $id, LockMode::PESSIMISTIC_WRITE);
+        if ($payment === null || $payment->getCurrency() !== $event['currency']
+            || !in_array($payment->getStatus(), [PaymentStatus::CAPTURED, PaymentStatus::REFUNDED], true)) {
             throw new DomainViolation('Unknown captured payment.');
         }
-        $refund = $this->db->fetchAssociative('SELECT id, amount_minor, status FROM payment_refund WHERE payment_id=? AND request_key=? FOR UPDATE',
-            [$payment['id'], $event['refund']]);
-        if ($refund === false || (int) $refund['amount_minor'] !== $event['amount']) {
+        $refund = $em->getRepository(PaymentRefund::class)->findOneBy(['payment' => $payment, 'requestKey' => $event['refund']]);
+        if ($refund === null || $refund->getAmountMinor() !== $event['amount']) {
             throw new DomainViolation('Refund does not match a reservation.');
         }
-        $status = $event['type'] === 'refund_succeeded' ? 'SUCCEEDED' : 'FAILED';
-        if ($refund['status'] === $status) {
-            return (int) $payment['id'];
+        $em->refresh($refund, LockMode::PESSIMISTIC_WRITE);
+        $status = $event['type'] === 'refund_succeeded' ? RefundStatus::SUCCEEDED : RefundStatus::FAILED;
+        if ($refund->getStatus() === $status) {
+            return $payment;
         }
-        if ($refund['status'] !== 'PENDING') {
-            throw new DomainViolation('Conflicting refund confirmation.');
-        }
-        $time = DateSql::timestamp($at);
-        $this->db->update('payment_refund', ['status' => $status, 'confirmed_at' => $status === 'SUCCEEDED' ? $time : null,
-            'provider_refund_id' => $event['refund']], ['id' => $refund['id']]);
-        if ($status === 'SUCCEEDED') {
-            $total = (int) $payment['refunded_minor'] + $event['amount'];
-            $full = $total === (int) $payment['amount_minor'];
-            $this->db->update('payment', ['refunded_minor' => $total, 'status' => $full ? 'REFUNDED' : 'CAPTURED'], ['id' => $payment['id']]);
-            if ($full) {
-                $this->db->executeStatement('UPDATE entitlement SET revoked_at=COALESCE(revoked_at, ?), updated_at=? WHERE order_id=?',
-                    [$time, $time, $payment['order_id']]);
-            }
+        if ($status === RefundStatus::FAILED) {
+            $refund->fail($event['refund']);
+
+            return $payment;
         }
 
-        return (int) $payment['id'];
+        $refund->confirm($at, $event['refund']);
+        $payment->recordRefund($event['amount']);
+        if ($payment->getStatus() === PaymentStatus::REFUNDED) {
+            $this->revokeRights($em, $payment->getOrder(), $at);
+        }
+
+        return $payment;
+    }
+
+    private function revokeRights(EntityManagerInterface $em, Order $order, \DateTimeImmutable $at): void
+    {
+        $ids = $this->db->fetchFirstColumn('SELECT id FROM entitlement WHERE order_id=? AND revoked_at IS NULL ORDER BY id FOR UPDATE',
+            [$order->getId()]);
+        foreach ($ids as $id) {
+            $em->find(Entitlement::class, (int) $id, LockMode::PESSIMISTIC_WRITE)->revoke($at);
+        }
     }
 
     private function advancePeriod(\DateTimeImmutable $start, string $period): \DateTimeImmutable
@@ -295,8 +336,4 @@ final readonly class Commerce
         return $first->setDate((int) $first->format('Y'), (int) $first->format('n'), $day);
     }
 
-    private function id(mixed $value): ?int
-    {
-        return $value === null ? null : (int) $value;
-    }
 }

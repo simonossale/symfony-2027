@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\ConsumptionStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -122,5 +123,24 @@ class CreditConsumption
     public function getFinalizedAt(): ?DateTimeImmutable
     {
         return $this->finalizedAt;
+    }
+
+    public function commit(DateTimeImmutable $at): void
+    {
+        if ($this->status !== ConsumptionStatus::RESERVED) {
+            throw new DomainViolation('Only reserved credits can be committed.');
+        }
+        $this->status = ConsumptionStatus::COMMITTED;
+        $this->finalizedAt = $at;
+    }
+
+    public function release(DateTimeImmutable $at): void
+    {
+        if ($this->status !== ConsumptionStatus::RESERVED || $this->analysis === null) {
+            throw new DomainViolation('Only reserved analysis credits can be released.');
+        }
+        $this->entitlement->release($this->units, $at);
+        $this->status = ConsumptionStatus::RELEASED;
+        $this->finalizedAt = $at;
     }
 }

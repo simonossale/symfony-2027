@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\Category;
+use App\Entity\Company;
+use App\Entity\Entitlement;
+use App\Entity\JobOffer;
+use App\Entity\User;
 use App\Enum\JobOfferStatus;
 use App\Enum\Role;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
-use Symfony\Component\Workflow\WorkflowInterface;
 
 final readonly class Catalogue
 {
@@ -17,32 +22,36 @@ final readonly class Catalogue
         private Connection $db,
         private Access $access,
         private ClockInterface $clock,
-        #[Autowire(service: 'state_machine.job_offer')] private WorkflowInterface $workflow,
+        private OrmTransaction $transaction,
     ) {
     }
 
     public function saveCompany(int $actor, string $name, ?int $company = null): int
     {
         $this->access->requireRole($actor, Role::RECRUITER);
-        $name = trim($name);
-        if ($name === '' || mb_strlen($name) > 180) {
-            throw new DomainViolation('Invalid company name.');
-        }
-        if ($company === null) {
-            return (int) $this->db->fetchOne('INSERT INTO company (name, is_active, created_at) VALUES (?, true, ?) RETURNING id',
-                [$name, DateSql::timestamp($this->clock->now())]);
-        }
-        if ($this->db->update('company', ['name' => $name], ['id' => $company]) !== 1) {
-            throw new DomainViolation('Unknown company.');
-        }
+        $record = $this->transaction->run(function (EntityManagerInterface $em) use ($name, $company): Company {
+            if ($company === null) {
+                $record = new Company($name, true, $this->clock->now());
+                $em->persist($record);
 
-        return $company;
+                return $record;
+            }
+            $record = $em->find(Company::class, $company, LockMode::PESSIMISTIC_WRITE)
+                ?? throw new DomainViolation('Unknown company.');
+            $record->rename($name);
+
+            return $record;
+        });
+
+        return $record->getId();
     }
 
     public function deactivateCompany(int $actor, int $company): void
     {
         $this->access->requireRole($actor, Role::RECRUITER);
-        $this->db->executeStatement('UPDATE company SET is_active=false WHERE id=?', [$company]);
+        $this->transaction->run(static function (EntityManagerInterface $em) use ($company): void {
+            $em->find(Company::class, $company, LockMode::PESSIMISTIC_WRITE)?->deactivate();
+        });
     }
 
     public function saveOffer(
@@ -59,74 +68,66 @@ final readonly class Catalogue
         ?int $offer = null,
     ): int {
         $this->access->requireRole($actor, Role::RECRUITER);
-        $now = DateSql::timestamp($this->clock->now());
-        if (!preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $slug) || trim($title) === '' || trim($description) === '') {
-            throw new DomainViolation('Title, description and a valid slug are required.');
-        }
-
-        return $this->db->transactional(function () use ($actor, $company, $category, $title, $slug, $description, $city, $contract, $experience, $deadline, $offer, $now): int {
-            $values = [
-                'category_id' => $category, 'title' => trim($title), 'slug' => $slug, 'description' => trim($description),
-                'city' => trim($city), 'contract_type' => $contract, 'experience_level' => $experience,
-                'deadline_at' => DateSql::timestamp($deadline), 'updated_at' => $now,
-            ];
-            if ($offer !== null) {
-                $existing = $this->lockedOffer($offer);
-                $this->access->recruiter($actor, $existing);
-                if ($existing['status'] === JobOfferStatus::ARCHIVED->value || (int) $existing['company_id'] !== $company
-                    || ($existing['status'] === JobOfferStatus::PUBLISHED->value && $deadline <= $this->clock->now())) {
-                    throw new DomainViolation('Offer is archived, belongs to another company or has an invalid deadline.');
+        $record = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $company, $category, $title, $slug, $description, $city, $contract, $experience, $deadline, $offer): JobOffer {
+            $record = $offer === null ? null : $this->lockedOffer($em, $offer);
+            if ($record !== null) {
+                $this->access->recruiter($actor, $record->getResponsibleRecruiter()?->getId());
+                if ($record->getCompany()?->getId() !== $company) {
+                    throw new DomainViolation('Offer belongs to another company.');
                 }
             }
-            if ($this->db->fetchOne('SELECT id FROM company WHERE id=? AND is_active FOR SHARE', [$company]) === false
-                || $this->db->fetchOne('SELECT id FROM category WHERE id=? AND is_active FOR SHARE', [$category]) === false) {
+            $owner = $em->find(Company::class, $company, LockMode::PESSIMISTIC_READ);
+            $classification = $em->find(Category::class, $category, LockMode::PESSIMISTIC_READ);
+            if ($owner?->getIsActive() !== true || $classification?->getIsActive() !== true) {
                 throw new DomainViolation('An active company and category are required.');
             }
-            if ($offer !== null) {
-                $this->db->update('job_offer', $values, ['id' => $offer]);
+            $now = $this->clock->now();
+            if ($record !== null) {
+                $record->edit($classification, $title, $slug, $description, $city, $contract, $experience, $deadline, $now);
 
-                return $offer;
+                return $record;
             }
-            $values += ['company_id' => $company, 'responsible_recruiter_id' => $actor, 'created_by_user_id' => $actor,
-                'status' => JobOfferStatus::DRAFT->value, 'created_at' => $now];
-            $this->db->insert('job_offer', $values);
 
-            return (int) $this->db->lastInsertId();
+            $recruiter = $em->getReference(User::class, $actor);
+            $record = new JobOffer($classification, $title, $slug, $description, $city, $contract, $experience,
+                JobOfferStatus::DRAFT, $now, $now, company: $owner, responsibleRecruiter: $recruiter,
+                createdBy: $recruiter, deadlineAt: $deadline);
+            $em->persist($record);
+
+            return $record;
         });
+
+        return $record->getId();
     }
 
     public function transition(int $actor, int $offer, string $transition, ?int $publicationEntitlement = null): void
     {
-        $this->db->transactional(function () use ($actor, $offer, $transition, $publicationEntitlement): void {
-            $row = $this->lockedOffer($offer);
-            $this->access->recruiter($actor, $row);
-            $status = new WorkflowStatus($row['status']);
-            if (!$this->workflow->can($status, $transition)) {
-                throw new DomainViolation('Offer transition is unavailable.');
-            }
-            $this->workflow->apply($status, $transition);
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $offer, $transition, $publicationEntitlement): void {
+            $record = $this->lockedOffer($em, $offer);
+            $this->access->recruiter($actor, $record->getResponsibleRecruiter()?->getId());
             $now = $this->clock->now();
-            $timestamp = DateSql::timestamp($now);
-            $changes = ['status' => $status->status, 'updated_at' => $timestamp];
-            if ($status->status === JobOfferStatus::PUBLISHED->value) {
-                if ($row['deadline_at'] === null || new \DateTimeImmutable($row['deadline_at']) <= $now
-                    || $this->db->fetchOne('SELECT id FROM company WHERE id=? AND is_active FOR SHARE', [$row['company_id']]) === false
-                    || $this->db->fetchOne('SELECT id FROM category WHERE id=? AND is_active FOR SHARE', [$row['category_id']]) === false) {
-                    throw new DomainViolation('An active company and category and a future deadline are required.');
+            $entitlement = null;
+            if (in_array($transition, ['publish', 'reopen'], true)) {
+                $em->refresh($record->getCompany(), LockMode::PESSIMISTIC_READ);
+                $em->refresh($record->getCategory(), LockMode::PESSIMISTIC_READ);
+                $em->refresh($record->getResponsibleRecruiter(), LockMode::PESSIMISTIC_READ);
+                if ($transition === 'publish' && $publicationEntitlement !== null && $record->getPublicationEntitlement() === null) {
+                    $entitlement = $em->find(Entitlement::class, $publicationEntitlement, LockMode::PESSIMISTIC_WRITE)
+                        ?? throw new DomainViolation('Publication entitlement is unavailable for this offer.');
                 }
-                $changes['published_at'] = $timestamp;
-                if ($publicationEntitlement !== null && $row['publication_entitlement_id'] === null) {
-                    $debited = $this->db->executeStatement("UPDATE entitlement SET used=used+1, updated_at=?
-                        WHERE id=? AND company_id=? AND kind='PUBLICATION' AND used<quota AND revoked_at IS NULL
-                        AND valid_from<=? AND (valid_until IS NULL OR valid_until>?)",
-                        [$timestamp, $publicationEntitlement, $row['company_id'], $timestamp, $timestamp]);
-                    if ($debited !== 1 || $row['published_at'] !== null) {
-                        throw new DomainViolation('Publication entitlement is unavailable for this offer.');
-                    }
-                    $changes['publication_entitlement_id'] = $publicationEntitlement;
+                if ($transition === 'reopen' && $publicationEntitlement !== null && $record->getPublicationEntitlement() === null) {
+                    throw new DomainViolation('A reopened offer cannot receive a new publication entitlement.');
                 }
             }
-            $this->db->update('job_offer', $changes, ['id' => $offer]);
+
+            match ($transition) {
+                'publish' => $record->publish($now, $entitlement),
+                'unpublish' => $record->unpublish($now),
+                'close' => $record->close($now),
+                'reopen' => $record->reopen($now),
+                'archive' => $record->archive($now),
+                default => throw new DomainViolation('Offer transition is unavailable.'),
+            };
         });
     }
 
@@ -175,9 +176,9 @@ final readonly class Catalogue
         return $offer === false ? null : $offer;
     }
 
-    private function lockedOffer(int $id): array
+    private function lockedOffer(EntityManagerInterface $em, int $id): JobOffer
     {
-        return $this->db->fetchAssociative('SELECT * FROM job_offer WHERE id=? FOR UPDATE', [$id])
-            ?: throw new DomainViolation('Unknown offer.');
+        return $em->find(JobOffer::class, $id, LockMode::PESSIMISTIC_WRITE)
+            ?? throw new DomainViolation('Unknown offer.');
     }
 }

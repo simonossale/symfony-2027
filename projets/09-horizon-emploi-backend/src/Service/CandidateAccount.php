@@ -4,40 +4,43 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Entity\CandidateProfile;
+use App\Entity\CareerEntry;
+use App\Entity\Favorite;
+use App\Entity\JobOffer;
 use App\Entity\Skill;
-use App\Entity\User;
 use App\Enum\CareerEntryType;
-use Doctrine\DBAL\Connection;
+use App\Enum\JobOfferStatus;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Clock\ClockInterface;
 
 final readonly class CandidateAccount
 {
-    public function __construct(private Connection $db, private Access $access, private ClockInterface $clock)
-    {
+    public function __construct(
+        private Access $access,
+        private ClockInterface $clock,
+        private OrmTransaction $transaction,
+    ) {
     }
 
     public function updateProfile(int $actor, ?string $city, ?string $headline, ?string $summary): void
     {
-        $candidate = $this->access->candidate($actor);
-        $this->db->update('candidate_profile', [
-            'city' => $city, 'headline' => $headline, 'summary' => $summary,
-            'updated_at' => DateSql::timestamp($this->clock->now()),
-        ], ['id' => $candidate]);
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $city, $headline, $summary): void {
+            $candidate = $em->find(CandidateProfile::class, $this->access->candidate($actor, lock: true));
+            $em->refresh($candidate);
+            $candidate->updateProfile($city, $headline, $summary, $this->clock->now());
+        });
     }
 
     public function updateIdentity(int $actor, string $email, string $firstName, string $lastName, ?string $phone): void
     {
-        $this->access->candidate($actor);
-        $email = User::normalizeEmail($email);
-        $firstName = trim($firstName);
-        $lastName = trim($lastName);
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 180 || $firstName === '' || $lastName === ''
-            || mb_strlen($firstName) > 100 || mb_strlen($lastName) > 100 || ($phone !== null && mb_strlen($phone) > 30)) {
-            throw new DomainViolation('Invalid candidate identity.');
-        }
-        $this->db->executeStatement('UPDATE app_user SET email=?, first_name=?, last_name=?, phone=?,
-            verified_at=CASE WHEN email=? THEN verified_at ELSE NULL END WHERE id=?',
-            [$email, $firstName, $lastName, $phone, $email, $actor]);
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $email, $firstName, $lastName, $phone): void {
+            $candidate = $em->find(CandidateProfile::class, $this->access->candidate($actor, lock: true));
+            $user = $candidate->getUser();
+            $em->refresh($user, LockMode::PESSIMISTIC_WRITE);
+            $user->updateIdentity($email, $firstName, $lastName, $phone);
+        });
     }
 
     public function saveCareerEntry(
@@ -50,52 +53,65 @@ final readonly class CandidateAccount
         ?string $description = null,
         ?int $entry = null,
     ): int {
-        $candidate = $this->access->candidate($actor);
-        if (trim($organization) === '' || trim($title) === '' || ($end !== null && $end->format('Y-m-d') < $start->format('Y-m-d'))) {
-            throw new DomainViolation('Invalid experience or education period.');
-        }
-        $data = [$type->value, trim($organization), trim($title), $start->format('Y-m-d'), $end?->format('Y-m-d'), $description];
-        if ($entry === null) {
-            return (int) $this->db->fetchOne('INSERT INTO career_entry
-                (type, organization, title, start_date, end_date, description, candidate_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id', [...$data, $candidate]);
-        }
-        $updated = $this->db->executeStatement('UPDATE career_entry SET type=?, organization=?, title=?, start_date=?, end_date=?, description=?
-            WHERE candidate_id=? AND id=?', [...$data, $candidate, $entry]);
-        if ($updated !== 1) {
-            throw new DomainViolation('Unknown career entry for this candidate.');
-        }
+        $career = $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $type, $organization, $title, $start, $end, $description, $entry): CareerEntry {
+            $candidate = $em->find(CandidateProfile::class, $this->access->candidate($actor, lock: true));
+            if ($entry === null) {
+                $career = new CareerEntry($candidate, $type, $organization, $title, $start, $end, $description);
+                $em->persist($career);
 
-        return $entry;
+                return $career;
+            }
+
+            $career = $em->find(CareerEntry::class, $entry, LockMode::PESSIMISTIC_WRITE);
+            if ($career === null || $career->getCandidate() !== $candidate) {
+                throw new DomainViolation('Unknown career entry for this candidate.');
+            }
+            $career->edit($type, $organization, $title, $start, $end, $description);
+
+            return $career;
+        });
+
+        return $career->getId();
     }
 
     public function changeSkill(int $actor, string $name, bool $selected): void
     {
-        $candidate = $this->access->candidate($actor);
-        $skill = $this->db->fetchOne('SELECT id FROM skill WHERE name = ?', [Skill::normalize($name)]);
-        if ($skill === false) {
-            throw new DomainViolation('Unknown skill.');
-        }
-        if ($selected) {
-            $this->db->executeStatement('INSERT INTO candidate_skill (candidate_id, skill_id) VALUES (?, ?) ON CONFLICT DO NOTHING', [$candidate, $skill]);
-        } else {
-            $this->db->delete('candidate_skill', ['candidate_id' => $candidate, 'skill_id' => $skill]);
-        }
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $name, $selected): void {
+            $candidate = $em->find(CandidateProfile::class, $this->access->candidate($actor, lock: true));
+            $em->refresh($candidate);
+            $skill = $em->getRepository(Skill::class)->findOneBy(['name' => Skill::normalize($name)])
+                ?? throw new DomainViolation('Unknown skill.');
+            if ($selected) {
+                $candidate->addSkill($skill);
+            } else {
+                $candidate->removeSkill($skill);
+            }
+        });
     }
 
     public function favorite(int $actor, int $offer, bool $selected): void
     {
-        $candidate = $this->access->candidate($actor);
-        if ($selected) {
-            $now = DateSql::timestamp($this->clock->now());
-            $matched = $this->db->fetchOne("SELECT id FROM job_offer WHERE id=? AND status='PUBLISHED' AND (deadline_at IS NULL OR deadline_at>?)", [$offer, $now]);
-            if ($matched === false) {
+        $this->transaction->run(function (EntityManagerInterface $em) use ($actor, $offer, $selected): void {
+            $candidate = $this->access->candidate($actor, lock: true);
+            $repository = $em->getRepository(Favorite::class);
+            $favorite = $repository->findOneBy(['candidate' => $candidate, 'jobOffer' => $offer]);
+            if (!$selected) {
+                if ($favorite !== null) {
+                    $em->remove($favorite);
+                }
+
+                return;
+            }
+
+            $job = $em->find(JobOffer::class, $offer, LockMode::PESSIMISTIC_READ);
+            $now = $this->clock->now();
+            if ($job?->getStatus() !== JobOfferStatus::PUBLISHED
+                || ($job->getDeadlineAt() !== null && $job->getDeadlineAt() <= $now)) {
                 throw new DomainViolation('Offer is unavailable.');
             }
-            $this->db->executeStatement('INSERT INTO favorite (candidate_id, job_offer_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
-                [$candidate, $offer, $now]);
-        } else {
-            $this->db->delete('favorite', ['candidate_id' => $candidate, 'job_offer_id' => $offer]);
-        }
+            if ($favorite === null) {
+                $em->persist(new Favorite($em->getReference(CandidateProfile::class, $candidate), $job, $now));
+            }
+        });
     }
 }

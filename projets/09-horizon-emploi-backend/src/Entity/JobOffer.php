@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Enum\EntitlementKind;
 use App\Enum\JobOfferStatus;
+use App\Enum\Role;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
@@ -131,12 +134,7 @@ class JobOffer
         $this->externalId = $externalId;
         $this->externalUrl = $externalUrl;
         $this->externalCompanyName = $externalCompanyName;
-        $this->title = $title;
-        $this->slug = $slug;
-        $this->description = $description;
-        $this->city = $city;
-        $this->contractType = $contractType;
-        $this->experienceLevel = $experienceLevel;
+        $this->changeDescription($title, $slug, $description, $city, $contractType, $experienceLevel);
         $this->status = $status;
         $this->publishedAt = $publishedAt;
         $this->deadlineAt = $deadlineAt;
@@ -255,5 +253,125 @@ class JobOffer
     public function getRequiredSkills(): array
     {
         return array_values($this->requiredSkills->toArray());
+    }
+
+    public function edit(
+        Category $category,
+        string $title,
+        string $slug,
+        string $description,
+        string $city,
+        string $contractType,
+        string $experienceLevel,
+        DateTimeImmutable $deadline,
+        DateTimeImmutable $at,
+    ): void {
+        if ($this->status === JobOfferStatus::ARCHIVED || ($this->status === JobOfferStatus::PUBLISHED && $deadline <= $at)) {
+            throw new DomainViolation('Offer is archived or has an invalid deadline.');
+        }
+        $this->changeDescription($title, $slug, $description, $city, $contractType, $experienceLevel);
+        $this->category = $category;
+        $this->deadlineAt = $deadline;
+        $this->updatedAt = $at;
+    }
+
+    public function publish(DateTimeImmutable $at, ?Entitlement $entitlement = null): void
+    {
+        $this->requireStatus(JobOfferStatus::DRAFT, JobOfferStatus::UNPUBLISHED);
+        $this->validatePublication($at);
+        if ($entitlement !== null && $this->publicationEntitlement === null) {
+            if ($this->publishedAt !== null || $this->company === null || $entitlement->getCompany() !== $this->company
+                || $entitlement->getKind() !== EntitlementKind::PUBLICATION) {
+                throw new DomainViolation('Publication entitlement is unavailable for this offer.');
+            }
+            $entitlement->reserve(1, $at);
+            $this->publicationEntitlement = $entitlement;
+        }
+        $this->recordPublication($at);
+    }
+
+    public function unpublish(DateTimeImmutable $at): void
+    {
+        $this->requireStatus(JobOfferStatus::PUBLISHED);
+        $this->moveTo(JobOfferStatus::UNPUBLISHED, $at);
+    }
+
+    public function close(DateTimeImmutable $at): void
+    {
+        $this->requireStatus(JobOfferStatus::PUBLISHED, JobOfferStatus::UNPUBLISHED);
+        $this->moveTo(JobOfferStatus::CLOSED, $at);
+    }
+
+    public function reopen(DateTimeImmutable $at): void
+    {
+        $this->requireStatus(JobOfferStatus::CLOSED);
+        $this->validatePublication($at);
+        $this->recordPublication($at);
+    }
+
+    public function archive(DateTimeImmutable $at): void
+    {
+        $this->requireStatus(JobOfferStatus::DRAFT, JobOfferStatus::UNPUBLISHED, JobOfferStatus::CLOSED);
+        $this->moveTo(JobOfferStatus::ARCHIVED, $at);
+    }
+
+    public function acceptsApplications(DateTimeImmutable $at): bool
+    {
+        return $this->externalSource === null && $this->status === JobOfferStatus::PUBLISHED
+            && $this->deadlineAt !== null && $at < $this->deadlineAt
+            && $this->company?->getIsActive() === true && $this->category->getIsActive()
+            && $this->responsibleRecruiter?->isActive() === true && $this->responsibleRecruiter->getRole() === Role::RECRUITER;
+    }
+
+    private function validatePublication(DateTimeImmutable $at): void
+    {
+        if (!$this->category->getIsActive()) {
+            throw new DomainViolation('An active category is required.');
+        }
+        if ($this->externalSource !== null) {
+            if (!$this->externalSource->getEnabled()) {
+                throw new DomainViolation('An enabled source is required.');
+            }
+
+            return;
+        }
+        if ($this->company?->getIsActive() !== true || $this->deadlineAt === null || $this->deadlineAt <= $at
+            || $this->responsibleRecruiter?->isActive() !== true || $this->responsibleRecruiter->getRole() !== Role::RECRUITER) {
+            throw new DomainViolation('An active company and recruiter and a future deadline are required.');
+        }
+    }
+
+    private function recordPublication(DateTimeImmutable $at): void
+    {
+        $this->publishedAt = $at;
+        $this->moveTo(JobOfferStatus::PUBLISHED, $at);
+    }
+
+    private function requireStatus(JobOfferStatus ...$allowed): void
+    {
+        if (!in_array($this->status, $allowed, true)) {
+            throw new DomainViolation('Offer transition is unavailable.');
+        }
+    }
+
+    private function moveTo(JobOfferStatus $status, DateTimeImmutable $at): void
+    {
+        $this->status = $status;
+        $this->updatedAt = $at;
+    }
+
+    private function changeDescription(string $title, string $slug, string $description, string $city, string $contractType, string $experienceLevel): void
+    {
+        if (!preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $slug) || strlen($slug) > 200
+            || trim($title) === '' || mb_strlen(trim($title)) > 180 || trim($description) === ''
+            || mb_strlen(trim($city)) > 120 || mb_strlen($contractType) > 30 || mb_strlen($experienceLevel) > 30) {
+            throw new DomainViolation('Title, description and a valid slug are required.');
+        }
+        $this->title = trim($title);
+        $this->slug = $slug;
+        $this->description = trim($description);
+        $this->city = trim($city);
+        $this->contractType = $contractType;
+        $this->experienceLevel = $experienceLevel;
     }
 }

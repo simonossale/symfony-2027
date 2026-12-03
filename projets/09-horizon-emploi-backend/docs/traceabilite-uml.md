@@ -6,7 +6,7 @@ Les registres CSV et le dictionnaire V5 concordent pour les 51 associations et l
 
 ## Classes, tables et contraintes
 
-Les quatre migrations créent les tables métier, ajoutent les contraintes PostgreSQL, créent le transport Messenger et contrôlent les références et écritures comptables. Le mapping Doctrine couvre chaque classe. Les descriptions des contraintes ci-dessous viennent du dictionnaire publié. Les décisions d’implémentation sont précisées plus loin.
+Les quatre migrations de référence créent les tables métier, ajoutent les contraintes PostgreSQL, créent le transport Messenger et contrôlent les références et écritures comptables. Le mapping Doctrine couvre chaque classe. Les descriptions des contraintes ci-dessous viennent du dictionnaire publié. Le [parcours de reconstruction](parcours-pedagogique.md) indique les opérations, les signatures PHP et les ajouts SQL à reproduire à chaque étape.
 
 | Domaine | Classe | Table | Lot | Contraintes du modèle |
 | --- | --- | --- | --- | --- |
@@ -142,10 +142,23 @@ Le chapitre 9 livre les services et les commandes. Le chapitre 10 porte l’API 
 | UC39 | Exécuter les tâches planifiées | Planificateur | Commandes d’échéance et de rappels. | Planification externe à l’exploitation. | Clôture et rappel idempotents. |
 | UC40 | Distribuer les notifications | Messagerie | File Doctrine Messenger, retries et boîte interne. | 14, canal de courriel si requis. | Transaction visible après commit et traitement répété. |
 
+## Opérations et persistance après révision
+
+| Groupe | Opérations | Point de contrôle |
+| --- | --- | --- |
+| Identité et profils | `User` active, désactive, change de rôle et modifie l’identité. `CandidateProfile` modifie le profil et associe une compétence. `CareerEntry` contrôle la période, `Skill` normalise le nom et `Resume` archive une version. | ORM pour les comptes, profils, liaisons, parcours et métadonnées de CV. Permission et stockage privé dans les services, unicité et historique en base. |
+| Catalogue | `Category` renomme et désactive, `Company` désactive, `ExternalJobSource` active et date la synchronisation. `JobOffer` porte les transitions et l’éligibilité des candidatures. `Favorite` reste une liaison simple. | ORM pour les opérations unitaires, avec verrou sur le droit de publication. DBAL pour la synchronisation d’un instantané et la clôture en masse. |
+| Recrutement | `Application` change d’état et se retire, `Interview` se reporte, s’annule et se termine. `Notification` garde les premières dates de livraison et de lecture. `ApplicationActivity` reste un journal sans mutation métier. | ORM pour les transitions et les écritures du journal. PostgreSQL protège les plages d’entretien, le lien composite du CV et l’identité des acteurs. |
+| Paiements et crédits | `Plan` désactive, `Subscription` renouvelle sa période et programme l’annulation, `Order` se paie ou s’annule, `Payment` confirme et cumule ses remboursements, `PaymentRefund` confirme ou échoue. `Entitlement` calcule, réserve, restitue et révoque. `CreditConsumption` confirme ou restitue. `ServiceTariff` teste la période d’effet. `WebhookEvent` marque le résultat du traitement. | ORM pour les contrats et les écritures. Verrous DBAL pour l’ordre des lots et dédoublonnage des événements. Contraintes différées pour les totaux et points de sauvegarde pour les webhooks. |
+| Intelligence artificielle | `AiAnalysis` démarre, réussit, échoue, s’annule et reçoit la revue humaine. `AiUsage` reste append-only. | ORM pour les tentatives et états. Le service vérifie l’habilitation, applique les limites et règle les réservations. |
+| Administration | `PlatformSetting` contrôle la valeur et incrémente sa version. | Le service vérifie la version attendue sous verrou, l’autorisation et la journalisation. |
+
+La relecture du dictionnaire par réflexion vérifie que les 51 opérations prévues sur 23 entités sont publiques. `Favorite`, `ApplicationActivity` et `AiUsage` ont uniquement les méthodes techniques ou de lecture nécessaires.
+
 ## Interprétations du modèle
 
 - Le schéma et les atlas distinguent les rôles de créateur et de responsable d’offre. Les deux colonnes restent autonomes et peuvent référencer le même compte recruteur. UC15 permet à un recruteur de créer et de gérer sa propre offre.
-- Le modèle évoque les transitions sans publier de matrice exhaustive. Les états et transitions choisis figurent dans `config/packages/workflow.yaml`. La présélection précède l’acceptation, le refus est possible depuis les états actifs et les états terminaux sont fermés.
+- Le modèle évoque les transitions sans publier de matrice exhaustive. `JobOffer` et `Application` portent la matrice des transitions utilisée par les services. La présélection précède l’acceptation, le refus est possible depuis les états actifs et les états terminaux sont fermés.
 - Le recruteur responsable de l’offre concentre le périmètre des candidatures et entretiens. Les entreprises sont un référentiel commun aux recruteurs. La supervision administrative remonte des agrégats et exige un motif prédéfini.
 - Les codes de contrat et d’expérience restent des chaînes bornées comme dans le schéma. L’import définit un hôte HTTPS fictif unique. Une synchronisation partielle actualise les entrées présentes et laisse intactes les absences et la date de dernière synchronisation complète.
 - La période tarifaire ouverte peut être bornée lors de la publication d’une version suivante si les utilisations passées restent dans l’ancienne période. Le coût, la version et la date d’effet d’un tarif utilisé sont protégés.

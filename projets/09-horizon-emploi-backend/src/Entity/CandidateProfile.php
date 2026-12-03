@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
@@ -50,10 +51,7 @@ class CandidateProfile
         ?string $summary = null,
     ) {
         $this->user = $user;
-        $this->city = $city;
-        $this->headline = $headline;
-        $this->summary = $summary;
-        $this->updatedAt = $updatedAt;
+        $this->updateProfile($city, $headline, $summary, $updatedAt);
         $this->skills = new ArrayCollection();
     }
 
@@ -91,5 +89,28 @@ class CandidateProfile
     public function getSkills(): array
     {
         return array_values($this->skills->toArray());
+    }
+
+    public function updateProfile(?string $city, ?string $headline, ?string $summary, DateTimeImmutable $at): void
+    {
+        if (($city !== null && mb_strlen($city) > 120) || ($headline !== null && mb_strlen($headline) > 200)) {
+            throw new DomainViolation('Invalid candidate profile.');
+        }
+        $this->city = $city;
+        $this->headline = $headline;
+        $this->summary = $summary;
+        $this->updatedAt = $at;
+    }
+
+    public function addSkill(Skill $skill): void
+    {
+        if (!$this->skills->contains($skill)) {
+            $this->skills->add($skill);
+        }
+    }
+
+    public function removeSkill(Skill $skill): void
+    {
+        $this->skills->removeElement($skill);
     }
 }

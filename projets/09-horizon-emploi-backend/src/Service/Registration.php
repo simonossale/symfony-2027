@@ -17,7 +17,7 @@ use Symfony\Component\Validator\Validator\ValidatorInterface;
 final readonly class Registration
 {
     public function __construct(
-        private EntityManagerInterface $em,
+        private OrmTransaction $transaction,
         private UserPasswordHasherInterface $hasher,
         private ValidatorInterface $validator,
         private ClockInterface $clock,
@@ -48,9 +48,9 @@ final readonly class Registration
         $profile = new CandidateProfile($user, $now);
 
         try {
-            $this->em->wrapInTransaction(function () use ($user, $profile): void {
-                $this->em->persist($user);
-                $this->em->persist($profile);
+            $this->transaction->run(function (EntityManagerInterface $em) use ($user, $profile): void {
+                $em->persist($user);
+                $em->persist($profile);
             });
         } catch (UniqueConstraintViolationException $exception) {
             throw new DomainViolation('Email is already registered.', previous: $exception);

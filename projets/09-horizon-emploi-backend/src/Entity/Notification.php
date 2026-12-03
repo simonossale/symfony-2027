@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -106,5 +107,18 @@ class Notification
     public function getCreatedAt(): DateTimeImmutable
     {
         return $this->createdAt;
+    }
+
+    public function markRead(DateTimeImmutable $at): void
+    {
+        if ($this->sentAt === null) {
+            throw new DomainViolation('Notification is unavailable.');
+        }
+        $this->readAt ??= $at;
+    }
+
+    public function markSent(DateTimeImmutable $at): void
+    {
+        $this->sentAt ??= $at;
     }
 }

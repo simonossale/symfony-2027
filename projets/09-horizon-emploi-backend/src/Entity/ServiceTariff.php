@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Enum\ServiceCode;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -103,5 +104,13 @@ class ServiceTariff
     public function isEffectiveAt(DateTimeImmutable $at): bool
     {
         return $this->effectiveFrom <= $at && ($this->effectiveUntil === null || $at < $this->effectiveUntil);
+    }
+
+    public function endAt(DateTimeImmutable $at): void
+    {
+        if ($at <= $this->effectiveFrom || ($this->effectiveUntil !== null && $at > $this->effectiveUntil)) {
+            throw new DomainViolation('Invalid end of tariff period.');
+        }
+        $this->effectiveUntil = $at;
     }
 }

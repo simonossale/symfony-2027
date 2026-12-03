@@ -6,6 +6,7 @@ namespace App\Entity;
 
 use App\Enum\InterviewMode;
 use App\Enum\InterviewStatus;
+use App\Service\DomainViolation;
 use DateTimeImmutable;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -65,6 +66,9 @@ class Interview
         $this->locationOrUrl = $locationOrUrl;
         $this->status = $status;
         $this->createdAt = $createdAt;
+        if ($status === InterviewStatus::SCHEDULED) {
+            $this->reschedule($scheduledAt, $durationMinutes, $mode, $locationOrUrl, $createdAt);
+        }
     }
 
     public function getId(): ?int
@@ -110,5 +114,44 @@ class Interview
     public function getCreatedAt(): DateTimeImmutable
     {
         return $this->createdAt;
+    }
+
+    public function reschedule(
+        DateTimeImmutable $start,
+        int $minutes,
+        InterviewMode $mode,
+        string $location,
+        DateTimeImmutable $at,
+    ): void {
+        $this->requireScheduled();
+        if ($start <= $at || $minutes < 1 || $minutes > 1440 || trim($location) === '') {
+            throw new DomainViolation('Interview needs a future time and a valid duration and location.');
+        }
+        $this->scheduledAt = $start;
+        $this->durationMinutes = $minutes;
+        $this->mode = $mode;
+        $this->locationOrUrl = $location;
+    }
+
+    public function cancel(): void
+    {
+        $this->requireScheduled();
+        $this->status = InterviewStatus::CANCELLED;
+    }
+
+    public function complete(DateTimeImmutable $at): void
+    {
+        $this->requireScheduled();
+        if ($at < $this->scheduledAt) {
+            throw new DomainViolation('A future interview cannot be completed.');
+        }
+        $this->status = InterviewStatus::COMPLETED;
+    }
+
+    private function requireScheduled(): void
+    {
+        if ($this->status !== InterviewStatus::SCHEDULED) {
+            throw new DomainViolation('Interview transition is unavailable.');
+        }
     }
 }

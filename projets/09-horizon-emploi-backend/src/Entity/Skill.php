@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Entity;
 
+use App\Service\DomainViolation;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 
@@ -22,7 +23,7 @@ class Skill
     public function __construct(
         string $name,
     ) {
-        $this->name = self::normalize($name);
+        $this->rename($name);
     }
 
     public function getId(): ?int
@@ -38,5 +39,14 @@ class Skill
     public static function normalize(string $name): string
     {
         return mb_strtolower(trim($name), 'UTF-8');
+    }
+
+    public function rename(string $name): void
+    {
+        $name = self::normalize($name);
+        if ($name === '' || mb_strlen($name) > 120) {
+            throw new DomainViolation('Invalid skill.');
+        }
+        $this->name = $name;
     }
 }
