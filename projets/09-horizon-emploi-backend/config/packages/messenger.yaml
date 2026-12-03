@@ -1,0 +1,13 @@
+framework:
+    messenger:
+        failure_transport: failed
+        transports:
+            async:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options: { auto_setup: false, queue_name: notifications, use_notify: false }
+                retry_strategy: { max_retries: 3, delay: 1000, multiplier: 2 }
+            failed:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options: { auto_setup: false, queue_name: failed, use_notify: false }
+        routing:
+            App\Message\DeliverNotification: async

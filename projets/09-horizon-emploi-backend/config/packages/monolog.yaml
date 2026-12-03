@@ -1,0 +1,9 @@
+monolog:
+    channels: [audit]
+    handlers:
+        audit:
+            type: rotating_file
+            path: '%kernel.logs_dir%/audit.log'
+            max_files: 14
+            level: info
+            channels: [audit]

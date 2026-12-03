@@ -1,0 +1,15 @@
+{
+    "complete": true,
+    "offers": [
+        {
+            "id": "demo-001",
+            "url": "https://offres.example.test/demo-001",
+            "company": "Organisation fictive",
+            "title": "Développeur backend",
+            "description": "Annonce fictive pour le chapitre 9.",
+            "city": "Ville de démonstration",
+            "contract": "CDI",
+            "experience": "JUNIOR"
+        }
+    ]
+}

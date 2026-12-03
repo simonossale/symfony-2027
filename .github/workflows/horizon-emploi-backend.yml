@@ -1,0 +1,69 @@
+name: Horizon Emploi Backend
+
+on:
+  push:
+    branches: [feat/chapitre-09-backend]
+    paths:
+      - 'projets/09-horizon-emploi-backend/**'
+      - '.github/workflows/horizon-emploi-backend.yml'
+  pull_request:
+    paths:
+      - 'projets/09-horizon-emploi-backend/**'
+      - '.github/workflows/horizon-emploi-backend.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: projets/09-horizon-emploi-backend
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: horizon_emploi_backend_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d horizon_emploi_backend_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: ctype, fileinfo, intl, mbstring, pdo_pgsql
+          tools: composer:2
+          coverage: none
+      - name: Installer les dépendances verrouillées
+        run: composer install --no-interaction --prefer-dist
+      - name: Vérifier Composer et le conteneur
+        run: |
+          composer validate --strict
+          composer audit
+          php bin/console lint:container
+      - name: Vérifier la cible, migrer et tester
+        env:
+          DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/horizon_emploi_backend_test
+        run: |
+          php <<'PHP'
+          <?php
+          $port = parse_url(getenv('DATABASE_URL'), PHP_URL_PORT);
+          $pdo = new PDO("pgsql:host=127.0.0.1;port=$port;dbname=horizon_emploi_backend_test", 'postgres');
+          [$name, $version, $empty] = $pdo->query("SELECT current_database(), current_setting('server_version_num'), to_regclass('public.app_user') IS NULL")->fetch(PDO::FETCH_NUM);
+          exit($name === 'horizon_emploi_backend_test' && intdiv((int) $version, 10000) === 17 && $empty ? 0 : 1);
+          PHP
+          php bin/console doctrine:migrations:migrate --no-interaction
+          php bin/console doctrine:schema:validate --skip-sync
+          php vendor/bin/phpunit

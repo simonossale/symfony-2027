@@ -1,0 +1,26 @@
+services:
+    test.clock:
+        class: Symfony\Component\Clock\MockClock
+        arguments: ['2031-01-31T23:59:59+00:00']
+        public: true
+
+    Psr\Clock\ClockInterface: '@test.clock'
+
+    test.registration: { alias: App\Service\Registration, public: true }
+    test.account: { alias: App\Service\CandidateAccount, public: true }
+    test.resumes: { alias: App\Service\ResumeStorage, public: true }
+    test.recruitment: { alias: App\Service\Recruitment, public: true }
+    test.interviews: { alias: App\Service\Interviews, public: true }
+    test.catalogue: { alias: App\Service\Catalogue, public: true }
+    test.policy: { alias: App\Service\PlatformPolicy, public: true }
+    test.pricing: { alias: App\Service\Pricing, public: true }
+    test.commerce: { alias: App\Service\Commerce, public: true }
+    test.ledger: { alias: App\Service\CreditLedger, public: true }
+    test.ai: { alias: App\Service\AiAssistance, public: true }
+    test.access: { alias: App\Service\Access, public: true }
+    test.notifications: { alias: App\Service\Notifications, public: true }
+    test.delivery: { alias: App\Service\NotificationDelivery, public: true }
+    test.import: { alias: App\Service\ExternalImport, public: true }
+    test.export: { alias: App\Service\OfferExport, public: true }
+    test.backoffice: { alias: App\Service\Backoffice, public: true }
+    test.rights: { alias: App\Service\CandidateRights, public: true }
